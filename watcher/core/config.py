@@ -82,5 +82,6 @@ def watchers_to_config_list(watchers: List) -> List[Dict[str, Any]]:
         entry = w.to_config()
         entry["category"] = w.category
         entry["poll_interval"] = w.poll_interval
+        entry["label_is_automatic"] = w.label_is_automatic
         entries.append(entry)
     return entries

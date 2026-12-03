@@ -56,11 +56,13 @@ class Watcher(ABC):
     """
 
     watcher_type: str = "base"
+    dynamic_label = False
 
     def __init__(self, watcher_id: Optional[str] = None, label: str = "", notes: str = ""):
         """Initialize a watcher with an id (generated if omitted), a label, and optional notes."""
         self.id = watcher_id or str(uuid.uuid4())
-        self.label = label or self.default_label()
+        self.label_is_automatic = not bool(label.strip())
+        self.label = label.strip() if label.strip() else self.default_label()
         # Freeform text for "why this mattered" / follow-up reminders; viewed/edited
         # by clicking the notes icon in the GUI.
         self.notes = notes
@@ -121,6 +123,35 @@ class Watcher(ABC):
             The default label to use for this watcher.
         """
         return self.watcher_type
+
+    def set_label(self, label: str) -> None:
+        """Set a custom label, or restore automatic labeling when it is blank."""
+        self.label_is_automatic = not bool(label.strip())
+        self.label = label.strip() if label.strip() else self.default_label()
+
+    def refresh_default_label(self) -> bool:
+        """
+        Refresh a generated label from the watch target.
+
+        Returns:
+            True if an automatic label changed.
+        """
+        if not self.dynamic_label or not self.label_is_automatic:
+            return False
+        label = self.default_label()
+        if label == self.label:
+            return False
+        self.label = label
+        return True
+
+    def legacy_label_was_automatic(self, _label: str) -> bool:
+        """
+        Infer whether a pre-``label_is_automatic`` config label was generated.
+
+        Returns:
+            Whether the label is a legacy generated default.
+        """
+        return False
 
     @classmethod
     def matches_url(cls, url: str) -> bool:

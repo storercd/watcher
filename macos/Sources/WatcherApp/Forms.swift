@@ -156,7 +156,6 @@ struct WatcherForm: View {
 
     private func choose(_ session: CopilotSession) {
         url = session.url
-        if label.isEmpty { label = "Copilot: \(session.displayName)" }
     }
 
     private var sessionPopover: some View {

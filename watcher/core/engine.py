@@ -337,6 +337,9 @@ class Engine:
         with self._lock:
             watcher = self.watchers[watcher_id]
             new_label = watcher.label if label is None else label
+            preserve_automatic_label = watcher.label_is_automatic and (
+                label is None or label.strip() == watcher.label
+            )
             new_notes = watcher.notes if notes is None else notes
             category = watcher.category
             new_interval = (
@@ -349,7 +352,7 @@ class Engine:
             if url_changed or trigger_changed:
                 watcher = self._construct_watcher(
                     url if url_changed else (watcher.display_url or ""),
-                    new_label,
+                    "" if preserve_automatic_label else new_label,
                     new_notes,
                     watcher_id=watcher_id,
                     category=category,
@@ -358,7 +361,10 @@ class Engine:
                 self.watchers[watcher_id] = watcher
                 self.scheduler.add_watcher(watcher)
             else:
-                watcher.label = new_label.strip() or watcher.default_label()
+                if preserve_automatic_label:
+                    watcher.refresh_default_label()
+                else:
+                    watcher.set_label(new_label)
                 watcher.notes = new_notes
             watcher.poll_interval = new_interval
             self._save()
@@ -513,6 +519,11 @@ class Engine:
             interval = entry.get("poll_interval")
             if isinstance(interval, (int, float)) and not isinstance(interval, bool) and interval >= 1:
                 watcher.poll_interval = interval
+            automatic = entry.get("label_is_automatic")
+            if isinstance(automatic, bool):
+                watcher.label_is_automatic = automatic
+            else:
+                watcher.label_is_automatic = watcher.legacy_label_was_automatic(watcher.label)
             self.watchers[watcher.id] = watcher
 
     def _save(self) -> None:
@@ -532,8 +543,9 @@ class Engine:
             watcher.last_status = result.status
             watcher.last_detail = result.detail
             watcher.last_checked = result.checked_at
+            label_changed = watcher.refresh_default_label()
             snapshot = self.snapshot_watcher(watcher)
-            if result.newly_actionable:
+            if result.newly_actionable or label_changed:
                 self._save()
         self._publish({"type": "watcher_updated", "watcher": snapshot})
         if result.newly_actionable:
