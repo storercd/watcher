@@ -16,6 +16,7 @@ class FakeWatcher(Watcher):
     """A watcher that never touches the network."""
 
     watcher_type = "fake"
+    dynamic_label = True
 
     def __init__(self, url: str, watcher_id=None, label: str = "", notes: str = ""):
         """Store the fake URL."""
@@ -168,6 +169,31 @@ def test_watchers_reload_from_config(tmp_path, monkeypatch):
 
     second = Engine(config_path=tmp_path / "c.json", check_updates=False, deliver_notifications=False)
     assert [w["id"] for w in second.list_watchers()] == [snap["id"]]
+
+
+def test_automatic_label_survives_reload_and_custom_label_stays_fixed(engine, tmp_path, monkeypatch):
+    """Automatic/custom label intent persists instead of treating a generated label as custom."""
+    automatic = engine.add_watcher("fake://automatic")
+    custom = engine.add_watcher("fake://custom", label="Custom")
+    monkeypatch.setattr(type(engine.watchers[automatic["id"]]), "default_label", lambda self: "Updated default")
+
+    engine._handle_result(automatic["id"], CheckResult(status=Status.IDLE))
+    engine._handle_result(custom["id"], CheckResult(status=Status.IDLE))
+
+    assert engine.get_watcher(automatic["id"])["label"] == "Updated default"
+    assert engine.get_watcher(custom["id"])["label"] == "Custom"
+    saved = load_config(tmp_path / "config.json")["watchers"]
+    assert [item["label_is_automatic"] for item in saved] == [True, False]
+
+
+def test_submitting_unchanged_automatic_label_preserves_dynamic_behavior(engine):
+    """The edit form can submit the displayed generated label without making it custom."""
+    snap = engine.add_watcher("fake://one")
+    unchanged = engine.update_watcher(snap["id"], label=snap["label"], notes="new note")
+    assert engine.watchers[unchanged["id"]].label_is_automatic is True
+
+    renamed = engine.update_watcher(snap["id"], label="Pinned name")
+    assert engine.watchers[renamed["id"]].label_is_automatic is False
 
 
 def test_reorder_watchers_persists_and_publishes(engine, tmp_path):
