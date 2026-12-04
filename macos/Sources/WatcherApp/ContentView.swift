@@ -56,10 +56,21 @@ struct ContentView: View {
                 }
             }
             ToolbarItem {
-                Picker("Mode", selection: Binding(get: { store.settings.mode }, set: { store.setMode($0) })) {
-                    ForEach(store.settings.modes, id: \.self) { Text($0).tag($0) }
+                Menu {
+                    ForEach(store.settings.modes, id: \.self) { mode in
+                        Button {
+                            store.setMode(mode)
+                        } label: {
+                            if store.settings.mode == mode {
+                                Label(mode, systemImage: "checkmark")
+                            } else {
+                                Text(mode)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(store.settings.mode)
                 }
-                .pickerStyle(.menu)
                 .help("Where notifications go: this Mac, or your phone via ntfy")
             }
             ToolbarItem {
