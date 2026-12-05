@@ -62,6 +62,18 @@ public struct CopilotSession: Codable, Identifiable, Equatable, Sendable {
     public let open: Bool
     public let status: String
     public let detail: String
+    public let prRepository: String?
+    public let prNumber: Int?
+    public let prUrl: String?
+    public let prState: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, repository, branch, cwd, updated, open, status, detail
+        case prRepository = "pr_repository"
+        case prNumber = "pr_number"
+        case prUrl = "pr_url"
+        case prState = "pr_state"
+    }
 
     /// The text the core's Copilot session watcher accepts as its URL.
     public var url: String { id }
@@ -71,6 +83,11 @@ public struct CopilotSession: Codable, Identifiable, Equatable, Sendable {
         let repo = repository.split(separator: "/").last.map(String.init) ?? ""
         let name = title.isEmpty ? "Session \(id.prefix(8))" : title
         return repo.isEmpty ? name : "[\(repo)] \(name)"
+    }
+
+    public var linkedPRName: String? {
+        guard let number = prNumber else { return nil }
+        return "PR #\(number)\(prState == "merged" ? " · merged" : "")"
     }
 }
 

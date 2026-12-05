@@ -14,7 +14,7 @@ struct ContentView: View {
     @State private var tab: WatchTab = .immediate
 
     private func items(in tab: WatchTab) -> [WatcherItem] {
-        store.watchers.filter { $0.isLongTerm == (tab == .longTerm) }
+        store.visibleWatchers.filter { $0.isLongTerm == (tab == .longTerm) }
     }
 
     private func tabTitle(_ tab: WatchTab) -> String {
@@ -157,38 +157,60 @@ struct ContentView: View {
 struct WatcherRow: View {
     @EnvironmentObject var store: WatcherStore
     let item: WatcherItem
+    @State private var expanded = true
 
     private func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size * store.settings.fontScale, weight: weight)
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(color).font(font(15)).frame(width: 22 * store.settings.fontScale)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    if let doneTag { doneBadge(doneTag) }
-                    Text(item.label).font(font(13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                if !(item.linkedChildren ?? []).isEmpty {
+                    Button { withAnimation { expanded.toggle() } } label: {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(font(10, weight: .semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 12, alignment: .center)
+                    .padding(.top, 2)
+                } else {
+                    Color.clear.frame(width: 12)
                 }
-                Text(shownDetail)
-                    .font(font(11)).foregroundStyle(.secondary).lineLimit(2)
-                if item.isLongTerm, let summary = longTermSummary {
-                    Text(summary).font(font(10)).foregroundStyle(.secondary)
+                Image(systemName: icon)
+                    .foregroundStyle(color).font(font(15))
+                    .frame(width: 22 * store.settings.fontScale)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        if let doneTag { doneBadge(doneTag) }
+                        Text(item.label).font(font(13, weight: .semibold))
+                    }
+                    Text(shownDetail)
+                        .font(font(11)).foregroundStyle(.secondary).lineLimit(2)
+                    if item.isLongTerm, let summary = longTermSummary {
+                        Text(summary).font(font(10)).foregroundStyle(.secondary)
+                    }
+                    if !item.notes.isEmpty { Text(item.notes).font(font(10)).foregroundStyle(.tertiary) }
+                    if let checked = item.lastChecked {
+                        Text("Checked \(Date(timeIntervalSince1970: checked), style: .relative) ago")
+                            .font(font(10)).foregroundStyle(.tertiary)
+                    }
                 }
-                if !item.notes.isEmpty { Text(item.notes).font(font(10)).foregroundStyle(.tertiary) }
-                if let checked = item.lastChecked {
-                    Text("Checked \(Date(timeIntervalSince1970: checked), style: .relative) ago")
-                        .font(font(10)).foregroundStyle(.tertiary)
+                Spacer()
+                if item.unacknowledged {
+                    Button("Got it") { store.acknowledge(item) }
+                        .help("Mark this linked task as seen")
                 }
             }
-            Spacer()
-            if item.unacknowledged {
-                Button("Got it") { store.acknowledge(item) }
-                    .help("Mark this result as seen")
+            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+
+            if expanded {
+                ForEach(item.linkedChildren ?? []) { child in
+                    LinkedWatcherChildRow(child: child, font: font)
+                }
             }
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
         .help(item.url ?? "")
     }
 
@@ -241,6 +263,55 @@ struct WatcherRow: View {
         case .error: return .orange
         case .approvalRequired: return .yellow
         case .needsInput: return .orange
+        case .building: return .blue
+        case .idle, .unknown: return .secondary
+        }
+    }
+}
+
+struct LinkedWatcherChildRow: View {
+    let child: LinkedWatcherChild
+    let font: (CGFloat, Font.Weight) -> Font
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: child.type == "copilot_session" ? "sparkles" : "arrow.triangle.branch")
+                .foregroundStyle(color)
+                .font(font(11, .semibold))
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(child.label).font(font(10, .semibold))
+                    Text(child.status.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
+                        .font(font(9, .semibold))
+                        .foregroundStyle(color)
+                }
+                Text(child.detail).font(font(10, .regular)).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer()
+            if let url = child.url.flatMap(URL.init(string:)) {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .buttonStyle(.plain)
+                .help("Open \(child.label)")
+            }
+        }
+        .padding(.leading, 42)
+        .padding(.trailing, 12)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.025))
+        .contentShape(Rectangle())
+    }
+
+    private var color: Color {
+        switch child.status {
+        case .success: return .green
+        case .failure: return .red
+        case .error, .needsInput: return .orange
+        case .approvalRequired: return .yellow
         case .building: return .blue
         case .idle, .unknown: return .secondary
         }

@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.registry import register
+from watcher.watchers.github_pr import GitHubPRWatcher
 
 SESSION_STATE_DIR = os.path.join(os.path.expanduser("~"), ".copilot", "session-state")
 APP_DB_PATH = os.path.join(os.path.expanduser("~"), ".copilot", "data.db")
@@ -347,6 +348,49 @@ def app_title(session_id: str, db_path: str = APP_DB_PATH) -> str:
     return str(row[0]).strip() if row else ""
 
 
+def associated_pr(session_id: str, db_path: str = APP_DB_PATH) -> Dict[str, Any]:
+    """
+    The PR Copilot Desktop associates with a session.
+
+    Sessions created from a PR use the ``source_pr_*`` fields. Sessions that
+    create a PR use the ``created_pr_*`` fields. Prefer the created PR because
+    it represents the task's output, falling back to its source PR.
+
+    Returns:
+        PR repository, number, URL and state, or an empty dict if unavailable.
+    """
+    if not os.path.exists(db_path):
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1)
+        try:
+            row = conn.execute(
+                "SELECT created_pr_repo_full_name, created_pr_number, created_pr_html_url, "
+                "created_pr_state, created_pr_merged_at, source_pr_repo_full_name, "
+                "source_pr_number, source_pr_html_url, source_pr_state, source_pr_merged_at "
+                "FROM workspaces WHERE (session_id = ? OR id = ?) LIMIT 1",
+                (session_id, session_id),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    if not row:
+        return {}
+    created = row[:5]
+    source = row[5:]
+    values = created if created[0] and created[1] else source
+    repository, number, url, state, merged_at = values
+    if not repository or not number:
+        return {}
+    return {
+        "repository": str(repository),
+        "number": int(number),
+        "url": str(url or f"https://github.com/{repository}/pull/{number}"),
+        "state": "merged" if merged_at else str(state or "").lower(),
+    }
+
+
 @register
 class CopilotSessionWatcher(Watcher):
     """Watches a local GitHub Copilot app session via its events.jsonl."""
@@ -362,12 +406,33 @@ class CopilotSessionWatcher(Watcher):
         last_completed: Optional[str] = None,
         acknowledged_completed: Optional[str] = None,
         notes: str = "",
+        linked_pr_url: str = "",
+        linked_pr_repository: str = "",
+        linked_pr_number: Optional[int] = None,
+        linked_pr_state: str = "",
+        linked_pr_last_head_sha: Optional[str] = None,
+        linked_pr_acknowledged_head_sha: Optional[str] = None,
     ):
         """Initialize a watcher for the session ID (or ``copilot-session:`` URL) given."""
         self.session_id = _parse_session_id(session_id)
         super().__init__(watcher_id=watcher_id, label=label, notes=notes)
         self.last_completed = last_completed
         self.acknowledged_completed = acknowledged_completed
+        self.linked_pr_url = linked_pr_url
+        self.linked_pr_repository = linked_pr_repository
+        self.linked_pr_number = linked_pr_number
+        self.linked_pr_state = linked_pr_state
+        self._session_status = Status.UNKNOWN
+        self._session_detail = ""
+        self._pr_watcher = (
+            GitHubPRWatcher(
+                pr_url=linked_pr_url,
+                last_head_sha=linked_pr_last_head_sha,
+                acknowledged_head_sha=linked_pr_acknowledged_head_sha,
+            )
+            if linked_pr_url
+            else None
+        )
         self._checked_since_start = False
 
     @property
@@ -450,6 +515,7 @@ class CopilotSessionWatcher(Watcher):
             return CheckResult(status=Status.ERROR, detail=detail)
 
         children = []
+        agent_merge_waiting = False
         if status != Status.APPROVAL_REQUIRED:
             children = busy_children(self.session_id, APP_DB_PATH, SESSION_STATE_DIR)
         if children and status != Status.BUILDING:
@@ -458,6 +524,7 @@ class CopilotSessionWatcher(Watcher):
         elif marker.startswith("turn:"):
             pr = agent_merge_pr(self.session_id)
             if pr:
+                agent_merge_waiting = True
                 status, detail, marker = Status.IDLE, f"Watching {pr} (agent merge)", ""
             else:
                 next_run = scheduled_check(self.session_id)
@@ -466,6 +533,13 @@ class CopilotSessionWatcher(Watcher):
 
         if is_archived(self.session_id):
             detail = f"{detail} - archived"
+        self._session_status = status
+        self._session_detail = detail
+
+        pr_result = self._check_linked_pr()
+        status, detail, marker = self._combine_linked_result(
+            status, detail, marker, pr_result, agent_merge_waiting
+        )
 
         unacknowledged = status.is_actionable and marker != self.acknowledged_completed
         newly_actionable = unacknowledged and (marker != self.last_completed or not self._checked_since_start)
@@ -480,14 +554,130 @@ class CopilotSessionWatcher(Watcher):
             status=status, detail=detail, newly_actionable=newly_actionable, unacknowledged=unacknowledged
         )
 
+    def _check_linked_pr(self) -> Optional[CheckResult]:
+        """
+        Refresh Copilot Desktop's PR link and poll the child watcher.
+
+        Returns:
+            The PR check result, or None when no PR is associated.
+        """
+        pr = associated_pr(self.session_id)
+        if pr:
+            self.linked_pr_repository = pr["repository"]
+            self.linked_pr_number = pr["number"]
+            self.linked_pr_state = pr["state"]
+            if self.linked_pr_url != pr["url"]:
+                self.linked_pr_url = pr["url"]
+                self._pr_watcher = GitHubPRWatcher(pr_url=pr["url"])
+        return self._pr_watcher.check() if self._pr_watcher else None
+
+    def _combine_linked_result(
+        self,
+        session_status: Status,
+        session_detail: str,
+        session_marker: str,
+        pr_result: Optional[CheckResult],
+        agent_merge_waiting: bool = False,
+    ) -> Tuple[Status, str, str]:
+        """
+        Fold session and PR states into one parent status and notification marker.
+
+        Returns:
+            Parent status, detail and acknowledgment marker.
+        """
+        if pr_result is None:
+            return session_status, session_detail, session_marker
+        pr_label = f"PR #{self.linked_pr_number}" if self.linked_pr_number else "Linked PR"
+        pr_detail = f"{pr_label}: {pr_result.detail}"
+        status = self._linked_parent_status(
+            session_status, pr_result.status, agent_merge_waiting
+        )
+        detail = (
+            session_detail
+            if session_status == Status.APPROVAL_REQUIRED
+            else f"{session_detail} · {pr_detail}"
+        )
+
+        if not status.is_actionable:
+            return status, detail, ""
+        parts = []
+        if session_status.is_actionable and session_marker:
+            parts.append(f"session:{session_marker}")
+        if pr_result.status.is_actionable and self._pr_watcher and self._pr_watcher.last_head_sha:
+            parts.append(f"pr:{self._pr_watcher.last_head_sha}")
+        return status, detail, "|".join(parts)
+
+    @staticmethod
+    def _linked_parent_status(
+        session_status: Status, pr_status: Status, agent_merge_waiting: bool
+    ) -> Status:
+        """
+        Select the parent status without alerting on PR work being handled by Copilot.
+
+        Returns:
+            The highest-priority linked task status.
+        """
+        if session_status in (Status.APPROVAL_REQUIRED, Status.BUILDING):
+            return session_status
+        if pr_status == Status.BUILDING:
+            return Status.BUILDING
+        if pr_status in (Status.APPROVAL_REQUIRED, Status.NEEDS_INPUT, Status.FAILURE):
+            return Status.IDLE if agent_merge_waiting and pr_status == Status.FAILURE else pr_status
+        if pr_status == Status.ERROR:
+            return session_status if session_status.is_actionable else Status.ERROR
+        if agent_merge_waiting:
+            return Status.IDLE
+        if session_status.is_actionable:
+            return session_status
+        return pr_status if pr_status.is_actionable else session_status
+
+    def linked_children(self) -> List[Dict[str, Any]]:
+        """
+        Describe the session and associated PR for the expandable parent row.
+
+        Returns:
+            Linked child status, detail and URL payloads.
+        """
+        if not self._pr_watcher:
+            return []
+        children = [
+            {
+                "id": self.session_id,
+                "type": "copilot_session",
+                "label": "Copilot session",
+                "url": self.display_url,
+                "status": self._session_status.value,
+                "detail": self._session_detail,
+            }
+        ]
+        children.append(
+            {
+                "id": f"{self.linked_pr_repository}#{self.linked_pr_number}",
+                "type": "github_pr",
+                "label": (
+                    f"PR #{self.linked_pr_number}"
+                    if self.linked_pr_number
+                    else "Pull request"
+                ),
+                "url": self.linked_pr_url,
+                "status": self._pr_watcher.last_status.value,
+                "detail": self._pr_watcher.last_detail,
+            }
+        )
+        return children
+
     def acknowledge(self) -> None:
         """Mark the current turn/prompt as seen."""
         self.acknowledged_completed = self.last_completed
+        if self._pr_watcher:
+            self._pr_watcher.acknowledge()
         self.unacknowledged = False
 
     def forget_acknowledgment(self) -> None:
         """Clear the acknowledged marker so the last state re-notifies."""
         self.acknowledged_completed = None
+        if self._pr_watcher:
+            self._pr_watcher.forget_acknowledgment()
 
     def to_config(self) -> Dict[str, Any]:
         """
@@ -504,6 +694,14 @@ class CopilotSessionWatcher(Watcher):
             "last_completed": self.last_completed,
             "acknowledged_completed": self.acknowledged_completed,
             "notes": self.notes,
+            "linked_pr_url": self.linked_pr_url,
+            "linked_pr_repository": self.linked_pr_repository,
+            "linked_pr_number": self.linked_pr_number,
+            "linked_pr_state": self.linked_pr_state,
+            "linked_pr_last_head_sha": self._pr_watcher.last_head_sha if self._pr_watcher else None,
+            "linked_pr_acknowledged_head_sha": (
+                self._pr_watcher.acknowledged_head_sha if self._pr_watcher else None
+            ),
         }
 
     @classmethod
@@ -521,4 +719,10 @@ class CopilotSessionWatcher(Watcher):
             last_completed=data.get("last_completed"),
             acknowledged_completed=data.get("acknowledged_completed"),
             notes=data.get("notes", ""),
+            linked_pr_url=data.get("linked_pr_url", ""),
+            linked_pr_repository=data.get("linked_pr_repository", ""),
+            linked_pr_number=data.get("linked_pr_number"),
+            linked_pr_state=data.get("linked_pr_state", ""),
+            linked_pr_last_head_sha=data.get("linked_pr_last_head_sha"),
+            linked_pr_acknowledged_head_sha=data.get("linked_pr_acknowledged_head_sha"),
         )
