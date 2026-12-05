@@ -203,7 +203,7 @@ class Engine:
         Returns:
             The watcher snapshot.
         """
-        return {
+        snapshot = {
             "id": watcher.id,
             "type": watcher.watcher_type,
             "label": watcher.label,
@@ -217,6 +217,10 @@ class Engine:
             "poll_interval": watcher.poll_interval,
             "trigger": getattr(watcher, "trigger", None),
         }
+        linked_children = getattr(watcher, "linked_children", None)
+        if linked_children:
+            snapshot["linked_children"] = linked_children()
+        return snapshot
 
     def list_watchers(self) -> List[Dict[str, Any]]:
         """
@@ -422,6 +426,9 @@ class Engine:
             if watcher is None or not watcher.unacknowledged:
                 return None
             watcher.acknowledge()
+            for grouped in self.watchers.values():
+                if self._linked_parent_id(grouped) == watcher_id and grouped.unacknowledged:
+                    grouped.acknowledge()
             self._save()
             snapshot = self.snapshot_watcher(watcher)
         self._publish({"type": "watcher_updated", "watcher": snapshot})
@@ -526,6 +533,23 @@ class Engine:
                 watcher.label_is_automatic = watcher.legacy_label_was_automatic(watcher.label)
             self.watchers[watcher.id] = watcher
 
+    def _linked_parent_id(self, watcher: Watcher) -> Optional[str]:
+        """
+        The Copilot session watcher that owns this standalone PR watcher.
+
+        Returns:
+            The parent watcher ID, or None if this watcher remains standalone.
+        """
+        if watcher.watcher_type != "github_pr" or not watcher.display_url:
+            return None
+        for candidate in self.watchers.values():
+            if (
+                candidate.watcher_type == "copilot_session"
+                and getattr(candidate, "linked_pr_url", "") == watcher.display_url
+            ):
+                return candidate.id
+        return None
+
     def _save(self) -> None:
         with self._lock:
             self.config["watchers"] = watchers_to_config_list(list(self.watchers.values()))
@@ -545,10 +569,11 @@ class Engine:
             watcher.last_checked = result.checked_at
             label_changed = watcher.refresh_default_label()
             snapshot = self.snapshot_watcher(watcher)
+            grouped_under_parent = self._linked_parent_id(watcher) is not None
             if result.newly_actionable or label_changed:
                 self._save()
         self._publish({"type": "watcher_updated", "watcher": snapshot})
-        if result.newly_actionable:
+        if result.newly_actionable and not grouped_under_parent:
             title = f"Watcher: {snapshot['label']}"
             message = f"{STATUS_LABELS.get(result.status, result.status.value)} — {result.detail}"
             self._publish({"type": "notification", "title": title, "message": message, "id": watcher_id})
@@ -574,7 +599,10 @@ class Engine:
             True if at least one watcher is unacknowledged.
         """
         with self._lock:
-            return any(w.unacknowledged for w in self.watchers.values())
+            return any(
+                w.unacknowledged and not self._linked_parent_id(w)
+                for w in self.watchers.values()
+            )
 
     def nudge(self) -> None:
         """Re-assert attention via the notifiers if anything is unacknowledged."""

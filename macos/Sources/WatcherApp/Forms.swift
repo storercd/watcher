@@ -204,6 +204,7 @@ struct WatcherForm: View {
 
     private func sessionSubtitle(_ session: CopilotSession, tracked: Bool) -> String {
         var parts = [formatAge(session.updated), session.detail]
+        if let pr = session.linkedPRName { parts.append("linked \(pr)") }
         if !session.open { parts.append("not open") }
         if tracked { parts.append("already watching") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")

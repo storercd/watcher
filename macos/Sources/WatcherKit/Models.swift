@@ -22,6 +22,7 @@ public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
     public var trigger: String?
     /// Seconds between checks for this watcher; nil uses the global interval.
     public var pollInterval: Double?
+    public var linkedChildren: [LinkedWatcherChild]?
 
     public var isLongTerm: Bool { category == "long_term" }
 
@@ -30,7 +31,17 @@ public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
         case lastChecked = "last_checked"
         case unacknowledged, category, trigger
         case pollInterval = "poll_interval"
+        case linkedChildren = "linked_children"
     }
+}
+
+public struct LinkedWatcherChild: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let type: String
+    public let label: String
+    public let url: String?
+    public let status: WatchStatus
+    public let detail: String
 }
 
 /// Events a long-term watcher can alert on, as accepted by the API.

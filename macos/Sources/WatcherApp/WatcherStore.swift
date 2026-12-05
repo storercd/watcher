@@ -23,7 +23,19 @@ final class WatcherStore: ObservableObject {
     private var promptedAccessibility = false
     private var promptedScreenRecording = false
 
-    var unacknowledgedCount: Int { watchers.filter(\.unacknowledged).count }
+    var visibleWatchers: [WatcherItem] {
+        let groupedURLs = Set(
+            watchers.flatMap { watcher in
+                (watcher.linkedChildren ?? []).compactMap(\.url)
+            }
+        )
+        return watchers.filter { watcher in
+            guard watcher.type == "github_pr", let url = watcher.url else { return true }
+            return !groupedURLs.contains(url)
+        }
+    }
+
+    var unacknowledgedCount: Int { visibleWatchers.filter(\.unacknowledged).count }
 
     func start() {
         guard eventTask == nil else { return }

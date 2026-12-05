@@ -10,6 +10,8 @@ from watcher.core import registry
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.config import load_config
 from watcher.core.engine import Engine
+from watcher.watchers.copilot_session import CopilotSessionWatcher
+from watcher.watchers.github_pr import GitHubPRWatcher
 
 
 class FakeWatcher(Watcher):
@@ -205,3 +207,37 @@ def test_reorder_watchers_persists_and_publishes(engine, tmp_path):
     assert [w["id"] for w in engine.list_watchers()] == [ids[2], ids[0], ids[1]]
     assert events[-1] == {"type": "watchers_reordered", "ids": [ids[2], ids[0], ids[1]]}
     assert [w["id"] for w in load_config(tmp_path / "config.json")["watchers"]] == [ids[2], ids[0], ids[1]]
+
+
+def test_linked_session_suppresses_standalone_pr_notification(engine):
+    """An existing PR watcher is folded into its Copilot parent alert."""
+    pr_url = "https://github.com/o/repo/pull/42"
+    parent = CopilotSessionWatcher(
+        "11111111-2222-3333-4444-555555555555",
+        linked_pr_url=pr_url,
+        linked_pr_repository="o/repo",
+        linked_pr_number=42,
+    )
+    pr_watcher = GitHubPRWatcher(pr_url)
+    engine.watchers = {parent.id: parent, pr_watcher.id: pr_watcher}
+    engine.scheduler.set_watchers(list(engine.watchers.values()))
+    events = []
+    engine.subscribe(events.append)
+    pr_watcher.unacknowledged = True
+
+    engine._handle_result(
+        pr_watcher.id,
+        CheckResult(
+            status=Status.SUCCESS,
+            detail="All checks passed",
+            newly_actionable=True,
+            unacknowledged=True,
+        ),
+    )
+
+    assert [event["type"] for event in events] == ["watcher_updated"]
+    assert engine.has_unacknowledged() is False
+
+    parent.unacknowledged = True
+    assert engine.acknowledge(parent.id) is not None
+    assert pr_watcher.unacknowledged is False

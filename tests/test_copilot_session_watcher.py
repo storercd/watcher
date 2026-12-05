@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from watcher.core.base import Status
+from watcher.core.base import CheckResult, Status
 from watcher.watchers import copilot_session
 from watcher.watchers.copilot_session import CopilotSessionWatcher
+from watcher.watchers.github_pr import GitHubPRWatcher
 
 SID = "11111111-2222-3333-4444-555555555555"
 
@@ -164,6 +165,41 @@ def test_agent_merge_pr(tmp_path):
     assert agent_merge_pr("s1", str(tmp_path / "missing.db")) == ""
 
 
+def test_associated_pr_prefers_created_pr_and_falls_back_to_source(tmp_path):
+    """Created PRs are preferred, while source PR sessions still link correctly."""
+    import sqlite3
+
+    from watcher.watchers.copilot_session import associated_pr
+
+    db = str(tmp_path / "data.db")
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE workspaces (id TEXT, session_id TEXT, created_pr_repo_full_name TEXT, "
+        "created_pr_number INTEGER, created_pr_html_url TEXT, created_pr_state TEXT, "
+        "created_pr_merged_at TEXT, source_pr_repo_full_name TEXT, source_pr_number INTEGER, "
+        "source_pr_html_url TEXT, source_pr_state TEXT, source_pr_merged_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO workspaces VALUES ('w1', 'created', 'o/new', 42, NULL, 'open', NULL, "
+        "'o/source', 10, NULL, 'closed', '2026-01-01T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO workspaces VALUES ('w2', 'source', NULL, NULL, NULL, NULL, NULL, "
+        "'o/source', 11, 'https://github.com/o/source/pull/11', 'closed', NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    assert associated_pr("created", db) == {
+        "repository": "o/new",
+        "number": 42,
+        "url": "https://github.com/o/new/pull/42",
+        "state": "open",
+    }
+    assert associated_pr("source", db)["url"] == "https://github.com/o/source/pull/11"
+    assert associated_pr("missing", db) == {}
+
+
 def test_scheduled_check(tmp_path):
     """Only unpaused automations with a next run count as a pending scheduled check."""
     import sqlite3
@@ -259,3 +295,82 @@ def test_busy_children_keep_project_running(tmp_path):
         result = CopilotSessionWatcher(parent).check()
         assert result.status == Status.BUILDING
         assert "Child task" in result.detail
+
+
+def test_linked_pr_is_combined_into_one_parent_action(tmp_path):
+    """A linked session and PR produce one expandable, jointly acknowledged result."""
+    (tmp_path / SID).mkdir()
+    events = [ev("session.start"), ev("assistant.turn_start")]
+    (tmp_path / SID / "events.jsonl").write_text("\n".join(json.dumps(event) for event in events))
+    pr = {
+        "repository": "o/repo",
+        "number": 42,
+        "url": "https://github.com/o/repo/pull/42",
+        "state": "open",
+    }
+
+    def pr_check(child):
+        child.last_status = Status.SUCCESS
+        child.last_detail = "All 3 checks passed"
+        child.last_head_sha = "sha1"
+        child.unacknowledged = True
+        return CheckResult(status=Status.SUCCESS, detail="All 3 checks passed", newly_actionable=True)
+
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", str(tmp_path)), mock.patch.object(
+        copilot_session, "associated_pr", return_value=pr
+    ), mock.patch.object(GitHubPRWatcher, "check", pr_check):
+        watcher = CopilotSessionWatcher(SID)
+        running = watcher.check()
+        assert running.status == Status.BUILDING
+        assert running.newly_actionable is False
+
+        (tmp_path / SID / "events.jsonl").write_text(
+            "\n".join(json.dumps(event) for event in events + [ev("assistant.turn_end", turnId="1")])
+        )
+        finished = watcher.check()
+        assert finished.status == Status.SUCCESS
+        assert finished.newly_actionable is True
+        assert "PR #42" in finished.detail
+        assert [child["type"] for child in watcher.linked_children()] == [
+            "copilot_session",
+            "github_pr",
+        ]
+
+        watcher.acknowledge()
+        assert watcher.check().unacknowledged is False
+
+
+def test_linked_pr_config_preserves_child_acknowledgment(tmp_path):
+    """A restart retains the linked PR and its independently keyed acknowledgment."""
+    watcher = CopilotSessionWatcher(
+        SID,
+        linked_pr_url="https://github.com/o/repo/pull/42",
+        linked_pr_repository="o/repo",
+        linked_pr_number=42,
+        linked_pr_state="open",
+        linked_pr_last_head_sha="sha1",
+        linked_pr_acknowledged_head_sha="sha1",
+    )
+    restored = CopilotSessionWatcher.from_config(watcher.to_config())
+    assert restored.linked_pr_number == 42
+    assert restored._pr_watcher.last_head_sha == "sha1"
+    assert restored._pr_watcher.acknowledged_head_sha == "sha1"
+
+
+def test_linked_pr_does_not_alert_while_agent_merge_owns_work():
+    """Agent Merge keeps a resolved PR result non-actionable until it finishes."""
+    watcher = CopilotSessionWatcher(
+        SID,
+        linked_pr_url="https://github.com/o/repo/pull/42",
+        linked_pr_repository="o/repo",
+        linked_pr_number=42,
+    )
+    for pr_result in (
+        CheckResult(status=Status.SUCCESS, detail="All 3 checks passed"),
+        CheckResult(status=Status.FAILURE, detail="1/3 checks failed"),
+    ):
+        status, _detail, marker = watcher._combine_linked_result(
+            Status.IDLE, "Watching PR #42 (agent merge)", "", pr_result, True
+        )
+        assert status == Status.IDLE
+        assert marker == ""

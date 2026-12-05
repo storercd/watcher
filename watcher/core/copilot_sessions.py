@@ -126,6 +126,7 @@ def list_sessions(limit: int = DEFAULT_LIMIT) -> List[Dict[str, Any]]:
         if copilot_session.is_archived(name):
             continue
         meta = _read_meta(path)
+        pr = copilot_session.associated_pr(name)
         sessions.append(
             {
                 "id": name,
@@ -135,6 +136,10 @@ def list_sessions(limit: int = DEFAULT_LIMIT) -> List[Dict[str, Any]]:
                 "cwd": meta.get("cwd", ""),
                 "updated": mtime,
                 "open": is_open,
+                "pr_repository": pr.get("repository", ""),
+                "pr_number": pr.get("number"),
+                "pr_url": pr.get("url", ""),
+                "pr_state": pr.get("state", ""),
                 **_status(path),
             }
         )

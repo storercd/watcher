@@ -45,6 +45,7 @@ def test_open_first_then_recent(root):
     assert [s["open"] for s in result] == [True, True, False, False]
     assert result[0]["title"] == "new"
     assert result[0]["status"] == "building"
+    assert "pr_url" in result[0] and result[0]["pr_url"] == ""
 
 
 def test_limit(root):
@@ -59,3 +60,18 @@ def test_archived_skipped(root):
     _make(root, IDS[0], 100, pid=1)
     with mock.patch.object(copilot_session, "is_archived", lambda sid: True):
         assert copilot_sessions.list_sessions(5) == []
+
+
+def test_session_listing_includes_desktop_pr_link(root):
+    """The picker receives PR metadata already associated by Copilot Desktop."""
+    _make(root, IDS[0], 100, pid=1)
+    pr = {
+        "repository": "o/repo",
+        "number": 42,
+        "url": "https://github.com/o/repo/pull/42",
+        "state": "open",
+    }
+    with mock.patch.object(copilot_session, "associated_pr", return_value=pr):
+        session = copilot_sessions.list_sessions(5)[0]
+    assert session["pr_number"] == 42
+    assert session["pr_url"] == pr["url"]
