@@ -83,6 +83,25 @@ class CopilotSessionWatcherTests(unittest.TestCase):
         self.write([ev("assistant.turn_start"), ev("abort", reason="user_initiated")], extra='{"type": "x"')
         self.assertEqual(self.w.check().status, Status.IDLE)
 
+    def test_task_complete_is_actionable_even_with_agent_merge(self):
+        """Agent Merge completion fires instead of returning to its idle watcher state."""
+        self.write(
+            [
+                ev("assistant.turn_start"),
+                ev("session.task_complete"),
+                ev("assistant.turn_end"),
+                ev("session.shutdown"),
+            ]
+        )
+        with mock.patch.object(
+            copilot_session, "agent_merge_pr", return_value="PR #42"
+        ):
+            result = self.w.check()
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(result.detail, "Agent Merge task complete")
+        self.assertTrue(result.newly_actionable)
+        self.assertTrue(result.unacknowledged)
+
     def test_missing_log_is_error(self):
         """Test missing log is error."""
         self.assertEqual(self.w.check().status, Status.ERROR)

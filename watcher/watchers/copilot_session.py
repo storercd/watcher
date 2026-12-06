@@ -99,6 +99,8 @@ class _SessionState:
         self.last_end: Optional[str] = None
         self.aborted = False
         self.closed = False
+        self.task_complete = False
+        self.task_complete_id = ""
         self.question = ""
 
     def reset(self, _event: Dict[str, Any], _data: Dict[str, Any]) -> None:
@@ -106,10 +108,14 @@ class _SessionState:
         self.pending_tools.clear()
         self.pending_perms.clear()
         self.turn_open = self.aborted = self.closed = False
+        self.task_complete = False
+        self.task_complete_id = ""
 
     def turn_start(self, _event: Dict[str, Any], _data: Dict[str, Any]) -> None:
         """A user message or new turn means the agent is working."""
         self.turn_open, self.aborted = True, False
+        self.task_complete = False
+        self.task_complete_id = ""
 
     def turn_end(self, event: Dict[str, Any], data: Dict[str, Any]) -> None:
         """The agent finished a turn."""
@@ -145,6 +151,11 @@ class _SessionState:
         """The session process closed."""
         self.closed = True
 
+    def complete_task(self, event: Dict[str, Any], _data: Dict[str, Any]) -> None:
+        """The agent declared the task complete."""
+        self.task_complete = True
+        self.task_complete_id = str(event.get("id") or "")
+
     def result(self) -> Tuple[Status, str, str]:
         """
         Summarize the folded state.
@@ -164,6 +175,8 @@ class _SessionState:
             return Status.BUILDING, "Running", ""
         if self.aborted:
             return Status.IDLE, "Stopped by user", ""
+        if self.task_complete:
+            return Status.SUCCESS, "Agent Merge task complete", f"task:{self.task_complete_id}"
         if self.last_end:
             return Status.SUCCESS, "Done - waiting for you", f"turn:{self.last_end}"
         return Status.IDLE, "No activity yet", ""
@@ -192,6 +205,7 @@ def derive_status(events: List[Dict[str, Any]]) -> Tuple[Status, str, str]:
         "permission.completed": state.perm_end,
         "abort": state.abort,
         "session.shutdown": state.shutdown,
+        "session.task_complete": state.complete_task,
     }
     for event in events:
         handler = handlers.get(event.get("type"))
