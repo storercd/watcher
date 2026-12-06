@@ -31,7 +31,7 @@ API_PREFIX = "/v1"
 MAX_BODY_BYTES = 64 * 1024
 SSE_HEARTBEAT_SECONDS = 15.0
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
-WATCHER_PATH = re.compile(rf"^{API_PREFIX}/watchers/([^/]+)(/acknowledge)?$")
+WATCHER_PATH = re.compile(rf"^{API_PREFIX}/watchers/([^/]+)(?:/(acknowledge|nudge))?$")
 
 
 def _host_name(host_header: str) -> str:
@@ -191,18 +191,15 @@ class _Handler(BaseHTTPRequestHandler):
 
         match = WATCHER_PATH.match(path)
         if match:
-            return self._watcher_route(method, match.group(1), bool(match.group(2)))
+            return self._watcher_route(method, match.group(1), match.group(2))
         raise ApiError(HTTPStatus.NOT_FOUND, "Not found")
 
-    def _watcher_route(self, method: str, watcher_id: str, is_ack: bool) -> Tuple[HTTPStatus, Any]:
+    def _watcher_route(
+        self, method: str, watcher_id: str, action: Optional[str]
+    ) -> Tuple[HTTPStatus, Any]:
         engine = self.server.engine
-        if is_ack:
-            if method != "POST":
-                raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Use POST")
-            if engine.get_watcher(watcher_id) is None:
-                raise ApiError(HTTPStatus.NOT_FOUND, "Unknown watcher")
-            snapshot = engine.acknowledge(watcher_id) or engine.get_watcher(watcher_id)
-            return HTTPStatus.OK, snapshot
+        if action:
+            return self._watcher_action_route(method, watcher_id, action)
         if method == "GET":
             snapshot = engine.get_watcher(watcher_id)
             if snapshot is None:
@@ -215,6 +212,24 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ApiError(HTTPStatus.NOT_FOUND, "Unknown watcher")
             return HTTPStatus.NO_CONTENT, None
         raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Method not allowed")
+
+    def _watcher_action_route(
+        self, method: str, watcher_id: str, action: str
+    ) -> Tuple[HTTPStatus, Any]:
+        engine = self.server.engine
+        if method != "POST":
+            raise ApiError(HTTPStatus.METHOD_NOT_ALLOWED, "Use POST")
+        if action == "acknowledge":
+            if engine.get_watcher(watcher_id) is None:
+                raise ApiError(HTTPStatus.NOT_FOUND, "Unknown watcher")
+            snapshot = engine.acknowledge(watcher_id) or engine.get_watcher(watcher_id)
+            return HTTPStatus.OK, snapshot
+        try:
+            return HTTPStatus.OK, engine.nudge_copilot(watcher_id)
+        except KeyError as exc:
+            raise ApiError(HTTPStatus.NOT_FOUND, "Unknown Copilot session watcher") from exc
+        except ValueError as exc:
+            raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
 
     def _patch_watcher(self, watcher_id: str) -> Dict[str, Any]:
         body = self._read_json()

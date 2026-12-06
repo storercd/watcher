@@ -13,6 +13,7 @@ from tests.test_engine import FakeWatcher  # noqa: F401 - also reused via the fi
 from watcher.api.server import WatcherApiServer
 from watcher.core import registry
 from watcher.core.engine import Engine
+from watcher.watchers.copilot_session import CopilotSessionWatcher
 
 TOKEN = "test-token"
 
@@ -93,8 +94,14 @@ def test_validation_errors(server):
 
 def test_settings_and_state(server):
     """Settings can be patched and appear in /state."""
-    status, settings = call(server, "PATCH", "/v1/settings", {"mode": "Away", "poll_interval": 20})
+    status, settings = call(
+        server,
+        "PATCH",
+        "/v1/settings",
+        {"mode": "Away", "poll_interval": 20, "auto_nudge_agent_merge": True},
+    )
     assert status == 200 and settings["mode"] == "Away"
+    assert settings["auto_nudge_agent_merge"] is True
     assert call(server, "PATCH", "/v1/settings", {"mode": "Bogus"})[0] == 422
     assert call(server, "PATCH", "/v1/settings", {"bogus": 1})[0] == 422
 
@@ -156,3 +163,17 @@ def test_copilot_sessions_endpoint(server):
         assert call(server, "GET", "/v1/copilot-sessions?limit=10") == (200, [])
         listing.assert_called_with(10)
         assert call(server, "GET", "/v1/copilot-sessions?limit=x")[0] == 422
+
+
+def test_nudge_endpoint_targets_copilot_watcher(server):
+    """The manual nudge endpoint invokes delivery only for a Copilot watcher."""
+    watcher = CopilotSessionWatcher("11111111-2222-3333-4444-555555555555")
+    server.engine.watchers[watcher.id] = watcher
+    with mock.patch.object(watcher, "nudge_agent_merge") as nudge:
+        status, body = call(server, "POST", f"/v1/watchers/{watcher.id}/nudge")
+    assert status == 200 and body["id"] == watcher.id
+    nudge.assert_called_once_with()
+
+    status, created = call(server, "POST", "/v1/watchers", {"url": "fake://one"})
+    assert status == 201
+    assert call(server, "POST", f"/v1/watchers/{created['id']}/nudge")[0] == 404

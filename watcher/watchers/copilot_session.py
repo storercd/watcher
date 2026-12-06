@@ -23,8 +23,10 @@ import json
 import os
 import re
 import sqlite3
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from watcher.core import ax_helper
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.registry import register
 from watcher.watchers.github_pr import GitHubPRWatcher
@@ -33,6 +35,11 @@ SESSION_STATE_DIR = os.path.join(os.path.expanduser("~"), ".copilot", "session-s
 APP_DB_PATH = os.path.join(os.path.expanduser("~"), ".copilot", "data.db")
 URL_PREFIX = "ghapp://sessions/"
 MAX_TAIL_BYTES = 4 * 1024 * 1024
+AGENT_MERGE_NUDGE_AFTER_SECONDS = 5 * 60
+AGENT_MERGE_NUDGE_MESSAGE = (
+    "Please check the pull request for current CI results and address any unresolved "
+    "review feedback, then finish the Agent Merge task or summarize what still needs human action."
+)
 
 _ID_RE = re.compile(r"^\s*(?:copilot-session:|ghapp://sessions/|github-app://sessions/)?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\s*$")
 
@@ -412,6 +419,7 @@ class CopilotSessionWatcher(Watcher):
         linked_pr_state: str = "",
         linked_pr_last_head_sha: Optional[str] = None,
         linked_pr_acknowledged_head_sha: Optional[str] = None,
+        agent_merge_last_nudged_fingerprint: Optional[str] = None,
     ):
         """Initialize a watcher for the session ID (or ``copilot-session:`` URL) given."""
         self.session_id = _parse_session_id(session_id)
@@ -434,6 +442,11 @@ class CopilotSessionWatcher(Watcher):
             else None
         )
         self._checked_since_start = False
+        self.auto_nudge_agent_merge = False
+        self._agent_merge_stale_fingerprint: Optional[str] = None
+        self._agent_merge_stale_since: Optional[float] = None
+        self.agent_merge_last_nudged_fingerprint = agent_merge_last_nudged_fingerprint
+        self._agent_merge_nudge_detail = ""
 
     @property
     def session_dir(self) -> str:
@@ -516,12 +529,14 @@ class CopilotSessionWatcher(Watcher):
 
         children = []
         agent_merge_waiting = False
+        session_turn_marker = ""
         if status != Status.APPROVAL_REQUIRED:
             children = busy_children(self.session_id, APP_DB_PATH, SESSION_STATE_DIR)
         if children and status != Status.BUILDING:
             status, marker = Status.BUILDING, ""
             detail = f"Running (child: {children[0]}{f' +{len(children) - 1}' if len(children) > 1 else ''})"
         elif marker.startswith("turn:"):
+            session_turn_marker = marker
             pr = agent_merge_pr(self.session_id)
             if pr:
                 agent_merge_waiting = True
@@ -540,6 +555,11 @@ class CopilotSessionWatcher(Watcher):
         status, detail, marker = self._combine_linked_result(
             status, detail, marker, pr_result, agent_merge_waiting
         )
+        config_changed = self._track_agent_merge_nudge(
+            agent_merge_waiting, session_turn_marker, pr_result
+        )
+        if self._agent_merge_nudge_detail:
+            detail = f"{detail} · {self._agent_merge_nudge_detail}"
 
         unacknowledged = status.is_actionable and marker != self.acknowledged_completed
         newly_actionable = unacknowledged and (marker != self.last_completed or not self._checked_since_start)
@@ -551,7 +571,112 @@ class CopilotSessionWatcher(Watcher):
         self.last_detail = detail
         self.unacknowledged = unacknowledged
         return CheckResult(
-            status=status, detail=detail, newly_actionable=newly_actionable, unacknowledged=unacknowledged
+            status=status,
+            detail=detail,
+            newly_actionable=newly_actionable,
+            unacknowledged=unacknowledged,
+            config_changed=config_changed,
+        )
+
+    def _track_agent_merge_nudge(
+        self,
+        agent_merge_waiting: bool,
+        session_turn_marker: str,
+        pr_result: Optional[CheckResult],
+    ) -> bool:
+        """
+        Start or reset the stale-state timer and nudge Agent Merge once per state.
+
+        Returns:
+            True when persisted nudge state changed.
+        """
+        eligible = (
+            agent_merge_waiting
+            and pr_result is not None
+            and self._pr_watcher is not None
+            and self._pr_watcher.pr_state == "OPEN"
+            and pr_result.status in (Status.SUCCESS, Status.FAILURE)
+            and bool(self._pr_watcher.last_head_sha)
+            and not is_archived(self.session_id)
+        )
+        if not eligible:
+            self._agent_merge_stale_fingerprint = None
+            self._agent_merge_stale_since = None
+            self._agent_merge_nudge_detail = ""
+            return False
+
+        fingerprint = "|".join(
+            (
+                self.linked_pr_url,
+                self._pr_watcher.last_head_sha or "",
+                self._pr_watcher.review_fingerprint,
+                session_turn_marker,
+            )
+        )
+        now = time.time()
+        if fingerprint != self._agent_merge_stale_fingerprint:
+            self._agent_merge_stale_fingerprint = fingerprint
+            self._agent_merge_stale_since = now
+            self._agent_merge_nudge_detail = ""
+            return False
+        if self._agent_merge_stale_since is None:
+            self._agent_merge_stale_since = now
+            return False
+        elapsed = now - self._agent_merge_stale_since
+        if fingerprint == self.agent_merge_last_nudged_fingerprint:
+            self._agent_merge_nudge_detail = "Agent Merge nudged; waiting for a new turn"
+            return False
+        remaining = AGENT_MERGE_NUDGE_AFTER_SECONDS - elapsed
+        if remaining > 0:
+            minutes = int(max(1, remaining // 60))
+            self._agent_merge_nudge_detail = f"Agent Merge nudge in {minutes} min"
+            if not self.auto_nudge_agent_merge:
+                self._agent_merge_nudge_detail += " (automatic nudge off)"
+            return False
+        if not self.auto_nudge_agent_merge:
+            self._agent_merge_nudge_detail = "Agent Merge appears stuck; automatic nudge is off"
+            return False
+
+        self.agent_merge_last_nudged_fingerprint = fingerprint
+        try:
+            self.nudge_agent_merge()
+            self._agent_merge_nudge_detail = "Agent Merge nudged"
+        except ax_helper.AxHelperError as exc:
+            self._agent_merge_nudge_detail = f"Agent Merge nudge failed: {exc}"
+        return True
+
+    def nudge_agent_merge(self) -> None:
+        """
+        Send a standard Agent Merge nudge through the Copilot Desktop UI.
+
+        Raises:
+            AxHelperError: If Accessibility delivery cannot be completed.
+        """
+        if not os.path.isfile(os.path.join(self.session_dir, "events.jsonl")):
+            raise ax_helper.AxHelperError("Copilot session is no longer available locally")
+        if is_archived(self.session_id):
+            raise ax_helper.AxHelperError("Copilot session is archived")
+        events_before = _read_events(os.path.join(self.session_dir, "events.jsonl"))
+        messages_before = sum(event.get("type") == "user.message" for event in events_before)
+        ax_helper.send_copilot_message(
+            self.session_id,
+            app_title(self.session_id) or self._workspace_meta().get("name", ""),
+            AGENT_MERGE_NUDGE_MESSAGE,
+        )
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                messages_after = sum(
+                    event.get("type") == "user.message"
+                    for event in _read_events(os.path.join(self.session_dir, "events.jsonl"))
+                )
+            except OSError:
+                messages_after = messages_before
+            if messages_after > messages_before:
+                return
+            time.sleep(0.25)
+        raise ax_helper.AxHelperError(
+            "Copilot cleared the composer but no user message was recorded"
         )
 
     def _check_linked_pr(self) -> Optional[CheckResult]:
@@ -702,6 +827,7 @@ class CopilotSessionWatcher(Watcher):
             "linked_pr_acknowledged_head_sha": (
                 self._pr_watcher.acknowledged_head_sha if self._pr_watcher else None
             ),
+            "agent_merge_last_nudged_fingerprint": self.agent_merge_last_nudged_fingerprint,
         }
 
     @classmethod
@@ -725,4 +851,5 @@ class CopilotSessionWatcher(Watcher):
             linked_pr_state=data.get("linked_pr_state", ""),
             linked_pr_last_head_sha=data.get("linked_pr_last_head_sha"),
             linked_pr_acknowledged_head_sha=data.get("linked_pr_acknowledged_head_sha"),
+            agent_merge_last_nudged_fingerprint=data.get("agent_merge_last_nudged_fingerprint"),
         )

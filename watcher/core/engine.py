@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from watcher.core.ax_helper import AxHelperError
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.config import (
     DEFAULT_CONFIG_PATH,
@@ -76,7 +77,14 @@ STATUS_LABELS = {
 # Preferences that only a UI cares about; the engine just persists them.
 UI_SETTING_KEYS = ("font_scale", "always_on_top", "update_dismissed_version")
 # Settings the engine acts on.
-ENGINE_SETTING_KEYS = ("mode", "ntfy_server", "ntfy_topic", "poll_interval", "renotify_on_restart")
+ENGINE_SETTING_KEYS = (
+    "mode",
+    "ntfy_server",
+    "ntfy_topic",
+    "poll_interval",
+    "renotify_on_restart",
+    "auto_nudge_agent_merge",
+)
 SETTING_KEYS = ENGINE_SETTING_KEYS + UI_SETTING_KEYS
 
 Event = Dict[str, Any]
@@ -122,6 +130,7 @@ class Engine:
         )
         self.watchers: Dict[str, Watcher] = {}
         self._load_watchers_from_config()
+        self._configure_agent_merge_nudges()
         if self.config.get("renotify_on_restart", True):
             for watcher in self.watchers.values():
                 watcher.forget_acknowledgment()
@@ -257,6 +266,7 @@ class Engine:
                 "ntfy_topic": self.router.away_notifier.topic,
                 "poll_interval": self.scheduler.poll_interval,
                 "renotify_on_restart": bool(self.config.get("renotify_on_restart", True)),
+                "auto_nudge_agent_merge": bool(self.config.get("auto_nudge_agent_merge", False)),
                 "modes": list(MODES),
             }
             for key in UI_SETTING_KEYS:
@@ -308,6 +318,7 @@ class Engine:
             unrecognized URL or invalid category/trigger/interval.
         """
         watcher = self._construct_watcher(url, label, notes, category=category, trigger=trigger)
+        self._configure_watcher_nudge(watcher)
         watcher.poll_interval = self._validated_interval(poll_interval, category)
         with self._lock:
             self.watchers[watcher.id] = watcher
@@ -438,6 +449,39 @@ class Engine:
         """Trigger an immediate out-of-band poll of every watcher, ignoring per-watcher intervals."""
         self.scheduler.poll_once_async(force=True)
 
+    def nudge_copilot(self, watcher_id: str) -> Dict[str, Any]:
+        """
+        Nudge one open Copilot Agent Merge session through its Desktop UI.
+
+        Returns:
+            The updated watcher snapshot.
+
+        Raises:
+            KeyError: If the watcher is unknown or is not a Copilot session.
+            ValueError: If the nudge cannot be delivered.
+        """
+        with self._lock:
+            watcher = self.watchers[watcher_id]
+            nudge = getattr(watcher, "nudge_agent_merge", None)
+            if nudge is None:
+                raise KeyError("Not a Copilot session watcher")
+            try:
+                nudge()
+            except AxHelperError as exc:
+                raise ValueError(str(exc)) from exc
+            watcher._agent_merge_nudge_detail = "Agent Merge nudged"
+            if watcher._agent_merge_stale_fingerprint:
+                watcher.agent_merge_last_nudged_fingerprint = watcher._agent_merge_stale_fingerprint
+            suffix = f" · {watcher._agent_merge_nudge_detail}"
+            if watcher.last_detail and not watcher.last_detail.endswith(suffix):
+                watcher.last_detail += suffix
+            elif not watcher.last_detail:
+                watcher.last_detail = watcher._agent_merge_nudge_detail
+            self._save()
+            snapshot = self.snapshot_watcher(watcher)
+        self._publish({"type": "watcher_updated", "watcher": snapshot})
+        return snapshot
+
     def update_settings(self, changes: Dict[str, Any]) -> Dict[str, Any]:
         """
         Apply and persist a partial settings update.
@@ -466,6 +510,8 @@ class Engine:
                 self.scheduler.poll_interval = interval
             if "renotify_on_restart" in changes:
                 self.config["renotify_on_restart"] = bool(changes["renotify_on_restart"])
+            if "auto_nudge_agent_merge" in changes:
+                self._update_agent_merge_nudge_setting(changes["auto_nudge_agent_merge"])
             for key in UI_SETTING_KEYS:
                 if key in changes:
                     self.config[key] = changes[key]
@@ -533,6 +579,20 @@ class Engine:
                 watcher.label_is_automatic = watcher.legacy_label_was_automatic(watcher.label)
             self.watchers[watcher.id] = watcher
 
+    def _configure_watcher_nudge(self, watcher: Watcher) -> None:
+        if hasattr(watcher, "auto_nudge_agent_merge"):
+            watcher.auto_nudge_agent_merge = bool(self.config.get("auto_nudge_agent_merge", False))
+
+    def _update_agent_merge_nudge_setting(self, enabled: Any) -> None:
+        if not isinstance(enabled, bool):
+            raise ValueError("auto_nudge_agent_merge must be a boolean")
+        self.config["auto_nudge_agent_merge"] = enabled
+        self._configure_agent_merge_nudges()
+
+    def _configure_agent_merge_nudges(self) -> None:
+        for watcher in self.watchers.values():
+            self._configure_watcher_nudge(watcher)
+
     def _linked_parent_id(self, watcher: Watcher) -> Optional[str]:
         """
         The Copilot session watcher that owns this standalone PR watcher.
@@ -570,7 +630,7 @@ class Engine:
             label_changed = watcher.refresh_default_label()
             snapshot = self.snapshot_watcher(watcher)
             grouped_under_parent = self._linked_parent_id(watcher) is not None
-            if result.newly_actionable or label_changed:
+            if result.newly_actionable or result.config_changed or label_changed:
                 self._save()
         self._publish({"type": "watcher_updated", "watcher": snapshot})
         if result.newly_actionable and not grouped_under_parent:

@@ -125,6 +125,20 @@ class AppProgressWatcherTests(unittest.TestCase):
         self.assertEqual(result.status, Status.ERROR)
         self.assertIn("not supported", result.detail)
 
+    def test_send_copilot_message_forwards_session_and_title(self):
+        """Copilot nudge delivery uses the helper without a shell."""
+        with mock.patch.object(ax_helper, "run_helper", return_value={"sent": True}) as run:
+            result = ax_helper.send_copilot_message("session-id", "My session", "Please continue")
+        self.assertEqual(result, {"sent": True})
+        run.assert_called_once_with(
+            "nudge",
+            "ghapp://sessions/session-id",
+            "Please continue",
+            "--expect-title",
+            "My session",
+            timeout=30,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

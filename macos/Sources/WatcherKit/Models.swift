@@ -68,6 +68,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var ntfyTopic: String
     public var pollInterval: Double
     public var renotifyOnRestart: Bool
+    public var autoNudgeAgentMerge: Bool
     public var modes: [String]
     public var fontScale: Double
     public var alwaysOnTop: Bool
@@ -80,12 +81,14 @@ public struct Settings: Codable, Equatable, Sendable {
         case ntfyTopic = "ntfy_topic"
         case pollInterval = "poll_interval"
         case renotifyOnRestart = "renotify_on_restart"
+        case autoNudgeAgentMerge = "auto_nudge_agent_merge"
         case modes
     }
 
     public init(
         mode: String = "At Desk", ntfyServer: String = "", ntfyTopic: String = "",
-        pollInterval: Double = 30, renotifyOnRestart: Bool = false, modes: [String] = ["At Desk", "Away"],
+        pollInterval: Double = 30, renotifyOnRestart: Bool = false, autoNudgeAgentMerge: Bool = false,
+        modes: [String] = ["At Desk", "Away"],
         fontScale: Double = 1.0, alwaysOnTop: Bool = false
     ) {
         self.fontScale = fontScale
@@ -95,6 +98,7 @@ public struct Settings: Codable, Equatable, Sendable {
         self.ntfyTopic = ntfyTopic
         self.pollInterval = pollInterval
         self.renotifyOnRestart = renotifyOnRestart
+        self.autoNudgeAgentMerge = autoNudgeAgentMerge
         self.modes = modes
     }
 }
@@ -107,6 +111,7 @@ extension Settings {
         ntfyTopic = try c.decode(String.self, forKey: .ntfyTopic)
         pollInterval = try c.decode(Double.self, forKey: .pollInterval)
         renotifyOnRestart = try c.decode(Bool.self, forKey: .renotifyOnRestart)
+        autoNudgeAgentMerge = try c.decodeIfPresent(Bool.self, forKey: .autoNudgeAgentMerge) ?? false
         modes = try c.decode([String].self, forKey: .modes)
         fontScale = try c.decodeIfPresent(Double.self, forKey: .fontScale) ?? 1.0
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false

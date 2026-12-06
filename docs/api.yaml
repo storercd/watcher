@@ -70,6 +70,14 @@ paths:
     post:
       summary: Mark the current actionable (success/failure) result as seen
       responses: {"200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/Watcher"}}}}, "404": {description: Unknown watcher}}
+  /v1/watchers/{id}/nudge:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Open a Copilot Desktop session and submit the standard Agent Merge nudge
+      responses:
+        "200": {description: Nudge submitted, content: {application/json: {schema: {$ref: "#/components/schemas/Watcher"}}}}
+        "404": {description: Unknown Copilot session watcher}
+        "422": {description: Session missing, archived, busy, has a nonempty composer, or Accessibility delivery failed}
   /v1/processes:
     get:
       summary: Commands currently running in a terminal (foreground children of an interactive shell), for the process picker; watch one with a proc:// URL
@@ -158,6 +166,7 @@ components:
         ntfy_topic: {type: string}
         poll_interval: {type: number, minimum: 1}
         renotify_on_restart: {type: boolean}
+        auto_nudge_agent_merge: {type: boolean, description: Nudge unchanged idle Agent Merge sessions after five minutes}
         modes: {type: array, items: {type: string}}
         font_scale: {type: number, description: UI-only preference, persisted for clients}
         always_on_top: {type: boolean, description: UI-only preference, persisted for clients}
@@ -171,6 +180,7 @@ components:
         ntfy_topic: {type: string}
         poll_interval: {type: number, minimum: 1}
         renotify_on_restart: {type: boolean}
+        auto_nudge_agent_merge: {type: boolean}
         font_scale: {type: number}
         always_on_top: {type: boolean}
         update_dismissed_version: {type: string}

@@ -140,6 +140,9 @@ struct ContentView: View {
                                 }
                             }
                             Button("Edit…") { editing = item }
+                            if item.type == "copilot_session" {
+                                Button("Nudge Copilot") { store.nudgeCopilot(item) }
+                            }
                             Button("Move to Top") { store.moveToEdge(item, in: shown, top: true) }
                                 .disabled(shown.first?.id == item.id)
                             Button("Move to Bottom") { store.moveToEdge(item, in: shown, top: false) }

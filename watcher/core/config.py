@@ -20,6 +20,7 @@ DEFAULT_POLL_INTERVAL = 15
 DEFAULT_MODE = "At Desk"
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
 DEFAULT_NTFY_TOPIC = ""
+DEFAULT_AUTO_NUDGE_AGENT_MERGE = False
 # Whether a result the user already acknowledged in a prior session should be
 # treated as unacknowledged again on the next startup - re-highlighting its
 # row and re-firing notifications - instead of staying silently acknowledged
@@ -32,6 +33,7 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
     "mode": DEFAULT_MODE,
     "ntfy_server": DEFAULT_NTFY_SERVER,
     "ntfy_topic": DEFAULT_NTFY_TOPIC,
+    "auto_nudge_agent_merge": DEFAULT_AUTO_NUDGE_AGENT_MERGE,
     "renotify_on_restart": DEFAULT_RENOTIFY_ON_RESTART,
     "watchers": [],
 }
