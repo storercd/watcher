@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+import pytest
+
 from watcher.core.base import CheckResult, Status
 from watcher.watchers import copilot_session
 from watcher.watchers.copilot_session import CopilotSessionWatcher
@@ -80,6 +82,25 @@ class CopilotSessionWatcherTests(unittest.TestCase):
         """Test abort and bad lines."""
         self.write([ev("assistant.turn_start"), ev("abort", reason="user_initiated")], extra='{"type": "x"')
         self.assertEqual(self.w.check().status, Status.IDLE)
+
+    def test_task_complete_is_actionable_even_with_agent_merge(self):
+        """Agent Merge completion fires instead of returning to its idle watcher state."""
+        self.write(
+            [
+                ev("assistant.turn_start"),
+                ev("session.task_complete"),
+                ev("assistant.turn_end"),
+                ev("session.shutdown"),
+            ]
+        )
+        with mock.patch.object(
+            copilot_session, "agent_merge_pr", return_value="PR #42"
+        ):
+            result = self.w.check()
+        self.assertEqual(result.status, Status.SUCCESS)
+        self.assertEqual(result.detail, "Agent Merge task complete")
+        self.assertTrue(result.newly_actionable)
+        self.assertTrue(result.unacknowledged)
 
     def test_missing_log_is_error(self):
         """Test missing log is error."""
@@ -374,3 +395,143 @@ def test_linked_pr_does_not_alert_while_agent_merge_owns_work():
         )
         assert status == Status.IDLE
         assert marker == ""
+
+
+def test_agent_merge_nudges_once_after_five_idle_minutes(tmp_path):
+    """An unchanged, open Agent Merge session with completed checks is nudged once."""
+    from watcher.watchers.copilot_session import AGENT_MERGE_NUDGE_AFTER_SECONDS
+
+    (tmp_path / SID).mkdir()
+    (tmp_path / SID / "events.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in [ev("assistant.turn_start"), ev("assistant.turn_end")])
+    )
+    pr = {
+        "repository": "o/repo",
+        "number": 42,
+        "url": "https://github.com/o/repo/pull/42",
+        "state": "open",
+    }
+
+    def pr_check(child):
+        child.last_status = Status.SUCCESS
+        child.last_detail = "All 3 checks passed"
+        child.last_head_sha = "sha1"
+        child.pr_state = "OPEN"
+        child.review_fingerprint = "reviews-1"
+        return CheckResult(status=Status.SUCCESS, detail=child.last_detail)
+
+    now = 1_000.0
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", str(tmp_path)), mock.patch.object(
+        copilot_session, "APP_DB_PATH", str(tmp_path / "none.db")
+    ), mock.patch.object(copilot_session, "agent_merge_pr", return_value="PR #42"), mock.patch.object(
+        copilot_session, "associated_pr", return_value=pr
+    ), mock.patch.object(
+        copilot_session, "is_archived", return_value=False
+    ), mock.patch.object(
+        copilot_session.time, "time", side_effect=lambda: now
+    ), mock.patch.object(
+        GitHubPRWatcher, "check", pr_check
+    ), mock.patch.object(
+        copilot_session.ax_helper, "send_copilot_message"
+    ) as send:
+        watcher = CopilotSessionWatcher(SID)
+        watcher.auto_nudge_agent_merge = True
+
+        assert watcher.check().config_changed is False
+        now += AGENT_MERGE_NUDGE_AFTER_SECONDS - 1
+        assert "nudge in" in watcher.check().detail
+        send.assert_not_called()
+
+        now += 1
+        original_send = send.side_effect
+
+        def submit(*args, **kwargs):
+            if original_send:
+                original_send(*args, **kwargs)
+            with open(tmp_path / SID / "events.jsonl", "a") as handle:
+                handle.write("\n" + json.dumps(ev("user.message")) + "\n")
+            return {"sent": True}
+
+        send.side_effect = submit
+        result = watcher.check()
+        assert result.config_changed is True
+        assert "Agent Merge nudged" in result.detail
+        send.assert_called_once_with(
+            SID,
+            mock.ANY,
+            copilot_session.AGENT_MERGE_NUDGE_MESSAGE,
+        )
+
+        assert watcher.check().config_changed is False
+        send.assert_called_once()
+
+
+def test_agent_merge_state_change_restarts_nudge_timer(tmp_path):
+    """A new completed turn is a new stalled episode, even when the PR SHA is unchanged."""
+    (tmp_path / SID).mkdir()
+    events = [ev("assistant.turn_start"), ev("assistant.turn_end")]
+    (tmp_path / SID / "events.jsonl").write_text("\n".join(json.dumps(event) for event in events))
+    pr = {
+        "repository": "o/repo",
+        "number": 42,
+        "url": "https://github.com/o/repo/pull/42",
+        "state": "open",
+    }
+
+    def pr_check(child):
+        child.last_head_sha = "sha1"
+        child.pr_state = "OPEN"
+        child.review_fingerprint = "reviews-1"
+        child.last_status = Status.SUCCESS
+        child.last_detail = "All checks passed"
+        return CheckResult(status=Status.SUCCESS, detail=child.last_detail)
+
+    now = 10.0
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", str(tmp_path)), mock.patch.object(
+        copilot_session, "APP_DB_PATH", str(tmp_path / "none.db")
+    ), mock.patch.object(copilot_session, "agent_merge_pr", return_value="PR #42"), mock.patch.object(
+        copilot_session, "associated_pr", return_value=pr
+    ), mock.patch.object(
+        copilot_session, "is_archived", return_value=False
+    ), mock.patch.object(
+        copilot_session.time, "time", side_effect=lambda: now
+    ), mock.patch.object(
+        GitHubPRWatcher, "check", pr_check
+    ), mock.patch.object(copilot_session.ax_helper, "send_copilot_message"):
+        watcher = CopilotSessionWatcher(SID)
+        watcher.auto_nudge_agent_merge = False
+        watcher.check()
+        first_fingerprint = watcher._agent_merge_stale_fingerprint
+
+        now += 10
+        newer = events + [ev("assistant.turn_start"), ev("assistant.turn_end", turnId="new")]
+        (tmp_path / SID / "events.jsonl").write_text("\n".join(json.dumps(event) for event in newer))
+        watcher.check()
+
+        assert watcher._agent_merge_stale_since == now
+        assert watcher._agent_merge_stale_fingerprint != first_fingerprint
+
+
+def test_agent_merge_manual_nudge_requires_local_session():
+    """Manual delivery refuses to target a session whose state is unavailable."""
+    watcher = CopilotSessionWatcher(SID)
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", "/missing"):
+        with pytest.raises(copilot_session.ax_helper.AxHelperError):
+            watcher.nudge_agent_merge()
+
+
+def test_agent_merge_nudge_rejects_false_positive_submission(tmp_path):
+    """Clearing the composer is not delivery unless a user.message event appears."""
+    session = tmp_path / SID
+    session.mkdir()
+    (session / "events.jsonl").write_text("")
+    watcher = CopilotSessionWatcher(SID)
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", str(tmp_path)), mock.patch.object(
+        copilot_session, "APP_DB_PATH", str(tmp_path / "none.db")
+    ), mock.patch.object(
+        copilot_session.ax_helper, "send_copilot_message", return_value={"sent": True}
+    ), mock.patch.object(
+        copilot_session.time, "monotonic", side_effect=[0, 9]
+    ):
+        with pytest.raises(copilot_session.ax_helper.AxHelperError, match="no user message"):
+            watcher.nudge_agent_merge()

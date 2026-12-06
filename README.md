@@ -41,6 +41,9 @@ you when they become actionable (e.g. a build finishes or all checks pass).
   a push notification on your phone via the ntfy app.
 - Has a Settings window (⌘,) for the ntfy server and topic used by "Away"
   mode, polling interval, text size and keep-on-top.
+- Can nudge a stalled Copilot Agent Merge session through Copilot Desktop
+  after its associated PR's completed state and the session remain idle and
+  unchanged for five minutes.
 - Saves everything you add to `~/.watcher/config.json` so your watchers
   survive an app restart.
 
@@ -128,6 +131,25 @@ From the window:
 The window is unauthenticated/anonymous-access only for Jenkins right now —
 no credentials are sent, so the job must allow anonymous read access to its
 `api/json` endpoint.
+
+### Copilot Agent Merge nudge
+
+Copilot session and associated PR state are combined into one parent task.
+When Desktop associates a newly created PR with a watched session, Watcher
+creates the PR child automatically; a duplicate standalone PR watcher is not
+required.
+
+The optional **Nudge Copilot Agent Merge after 5 idle minutes** setting uses
+macOS Accessibility to target a session in Copilot Desktop. It is off by
+default because delivery briefly switches to the Desktop app. Enable it under
+Settings after granting Watcher Accessibility permission. Watcher never overwrites a
+draft in the message composer and permits one automatic nudge per unchanged
+stalled state, whether or not that session is currently selected in Desktop. A
+session, review, or head-commit change resets the timer.
+
+Right-click a Copilot session watcher and choose **Nudge Copilot** to perform
+the same action immediately. This UI automation is intentionally separate from
+the session event log: `events.jsonl` is read-only state, not an input queue.
 
 ### Running app progress watcher (macOS)
 

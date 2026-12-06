@@ -133,3 +133,19 @@ def list_apps() -> list:
         return list(run_helper("apps").get("apps", []))
     except AxHelperError:
         return []
+
+
+def send_copilot_message(session_id: str, session_title: str, message: str) -> Dict[str, Any]:
+    """
+    Open a Copilot Desktop session and submit a message through its Accessibility UI.
+
+    Failures from opening, targeting, or submitting are surfaced as
+    :class:`AxHelperError`.
+
+    Returns:
+        The helper's delivery result.
+    """
+    args = ["nudge", f"ghapp://sessions/{session_id}", message]
+    if session_title:
+        args += ["--expect-title", session_title]
+    return run_helper(*args, timeout=30)

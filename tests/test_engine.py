@@ -150,17 +150,41 @@ def test_engine_delivers_notifications_when_enabled(tmp_path, monkeypatch):
 def test_settings_roundtrip_and_validation(engine, tmp_path):
     """Settings persist, and invalid keys or values are rejected."""
     settings = engine.update_settings(
-        {"mode": "Away", "ntfy_topic": "t", "poll_interval": 30, "font_scale": 1.5, "renotify_on_restart": False}
+        {
+            "mode": "Away",
+            "ntfy_topic": "t",
+            "poll_interval": 30,
+            "font_scale": 1.5,
+            "renotify_on_restart": False,
+            "auto_nudge_agent_merge": True,
+        }
     )
     assert settings["mode"] == "Away" and settings["ntfy_topic"] == "t" and settings["poll_interval"] == 30
     assert settings["font_scale"] == 1.5 and settings["renotify_on_restart"] is False
+    assert settings["auto_nudge_agent_merge"] is True
 
     saved = load_config(tmp_path / "config.json")
     assert saved["mode"] == "Away" and saved["poll_interval"] == 30 and saved["font_scale"] == 1.5
 
-    for bad in ({"nope": 1}, {"mode": "Bogus"}, {"poll_interval": 0}, {"poll_interval": True}):
+    for bad in (
+        {"nope": 1},
+        {"mode": "Bogus"},
+        {"poll_interval": 0},
+        {"poll_interval": True},
+        {"auto_nudge_agent_merge": 1},
+    ):
         with pytest.raises(ValueError):
             engine.update_settings(bad)
+
+
+def test_engine_propagates_agent_merge_nudge_setting(engine):
+    """Existing and newly-added Copilot watchers follow the global nudge setting."""
+    watcher = CopilotSessionWatcher("11111111-2222-3333-4444-555555555555")
+    engine.watchers[watcher.id] = watcher
+
+    engine.update_settings({"auto_nudge_agent_merge": True})
+
+    assert watcher.auto_nudge_agent_merge is True
 
 
 def test_watchers_reload_from_config(tmp_path, monkeypatch):

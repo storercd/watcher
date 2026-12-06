@@ -1,6 +1,7 @@
 // watcher-ax: reads other apps' progress bars through the macOS Accessibility API.
 //
 //   watcher-ax progress <bundle-id> [--window-title <substring>] [--dock]
+//   watcher-ax nudge <session-url> <message> [--expect-title <title>]
 //   watcher-ax apps
 //
 // Prints one JSON object on stdout. Needs Accessibility permission for the
@@ -34,6 +35,10 @@ func number(_ el: AXUIElement, _ name: String) -> Double? {
     guard let value = attr(el, name) else { return nil }
     if let n = value as? NSNumber { return n.doubleValue }
     return (value as? String).flatMap(Double.init)
+}
+
+func bool(_ el: AXUIElement, _ name: String) -> Bool? {
+    (attr(el, name) as? NSNumber)?.boolValue
 }
 
 let maxNodes = 5000
@@ -279,6 +284,178 @@ func listApps() -> Never {
     emit(["apps": apps])
 }
 
+func findElement(
+    under roots: [AXUIElement],
+    maxDepth: Int = 40,
+    maxNodes: Int = 5000,
+    where matches: (AXUIElement) -> Bool
+) -> AXUIElement? {
+    var budget = maxNodes
+    func visit(_ el: AXUIElement, _ depth: Int) -> AXUIElement? {
+        budget -= 1
+        if budget < 0 || depth > maxDepth { return nil }
+        if matches(el) { return el }
+        for child in (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+            if let found = visit(child, depth + 1) { return found }
+        }
+        return nil
+    }
+    for root in roots {
+        if let found = visit(root, 0) { return found }
+    }
+    return nil
+}
+
+func copilotWindows(_ app: NSRunningApplication) -> [AXUIElement] {
+    let root = AXUIElementCreateApplication(app.processIdentifier)
+    return (attr(root, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+}
+
+func pause(_ seconds: TimeInterval) {
+    Thread.sleep(forTimeInterval: seconds)
+}
+
+func abortNudge(_ code: String, _ message: String, restoring app: NSRunningApplication?) -> Never {
+    app?.activate(options: [.activateIgnoringOtherApps])
+    fail(code, message)
+}
+
+func pressKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+        return
+    }
+    down.flags = flags
+    up.flags = flags
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+}
+
+func nudge(sessionURL: String, message: String, expectedTitle: String?) -> Never {
+    requireTrust()
+    guard message.count <= 16_000 else {
+        fail("message_too_long", "Copilot messages may not exceed 16000 characters.")
+    }
+    guard let url = URL(string: sessionURL), url.scheme == "ghapp" else {
+        fail("invalid_session_url", "The Copilot session URL is invalid.")
+    }
+    let priorApp = NSWorkspace.shared.frontmostApplication
+    guard NSWorkspace.shared.open(url) else {
+        fail("open_failed", "Could not open the Copilot session.")
+    }
+
+    var copilot: NSRunningApplication?
+    let openDeadline = Date().addingTimeInterval(12)
+    while Date() < openDeadline {
+        if let app = NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.github.githubapp"
+        ).first {
+            let windows = copilotWindows(app)
+            let expectedViewReady = expectedTitle.map { title in
+                findElement(under: windows, where: {
+                    string($0, kAXRoleAttribute) == "AXHeading"
+                        && string($0, kAXTitleAttribute) == "Session: \(title)"
+                }) != nil
+            } ?? true
+            if !windows.isEmpty, expectedViewReady {
+                copilot = app
+                break
+            }
+        }
+        pause(0.25)
+    }
+    guard let app = copilot else {
+        abortNudge("session_not_ready", "Copilot did not open the requested session in time.", restoring: priorApp)
+    }
+    _ = app.activate(options: [.activateIgnoringOtherApps])
+    pause(0.4)
+
+    let composer: AXUIElement
+    let deadline = Date().addingTimeInterval(4)
+    var found: AXUIElement?
+    while Date() < deadline {
+        found = findElement(under: copilotWindows(app), where: {
+            string($0, kAXRoleAttribute) == "AXTextArea"
+                && string($0, kAXTitleAttribute) == "Message"
+        })
+        if found != nil { break }
+        pause(0.2)
+    }
+    guard let input = found else {
+        abortNudge("composer_not_found", "The Copilot message composer is not available.", restoring: priorApp)
+    }
+    composer = input
+    if bool(composer, kAXEnabledAttribute) == false {
+        abortNudge("composer_disabled", "The Copilot message composer is disabled.", restoring: priorApp)
+    }
+    let existingDraft = string(composer, kAXValueAttribute)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !existingDraft.isEmpty, existingDraft != message {
+        abortNudge(
+            "composer_not_empty",
+            "The Copilot message composer already contains different unsent text.",
+            restoring: priorApp
+        )
+    }
+
+    _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    let focusDeadline = Date().addingTimeInterval(2)
+    while bool(composer, kAXFocusedAttribute) != true, Date() < focusDeadline {
+        pause(0.1)
+    }
+    guard bool(composer, kAXFocusedAttribute) == true else {
+        abortNudge("focus_failed", "Could not focus the Copilot message composer.", restoring: priorApp)
+    }
+    if existingDraft.isEmpty {
+        let pasteboard = NSPasteboard.general
+        let previousClipboard = pasteboard.string(forType: .string)
+        pasteboard.clearContents()
+        guard pasteboard.setString(message, forType: .string) else {
+            abortNudge("input_failed", "Could not prepare the nudge for Copilot.", restoring: priorApp)
+        }
+        pressKey(9, flags: .maskCommand)  // Cmd+V
+        pause(0.3)
+        if let previousClipboard {
+            pasteboard.clearContents()
+            _ = pasteboard.setString(previousClipboard, forType: .string)
+        } else {
+            pasteboard.clearContents()
+        }
+    }
+    guard string(composer, kAXValueAttribute)?
+        .trimmingCharacters(in: .whitespacesAndNewlines) == message else {
+        abortNudge("input_failed", "Copilot did not accept the nudge text.", restoring: priorApp)
+    }
+
+    guard findElement(under: copilotWindows(app), where: {
+        string($0, kAXRoleAttribute) == "AXButton"
+            && string($0, kAXTitleAttribute) == "Send message"
+            && bool($0, kAXEnabledAttribute) != false
+    }) != nil else {
+        abortNudge(
+            "session_busy",
+            "The session does not currently have an enabled Send message button.",
+            restoring: priorApp
+        )
+    }
+    pressKey(36)  // Return
+
+    let submittedDeadline = Date().addingTimeInterval(3)
+    while Date() < submittedDeadline {
+        if string(composer, kAXValueAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? false {
+            priorApp?.activate(options: [.activateIgnoringOtherApps])
+            emit(["sent": true, "session_url": sessionURL])
+        }
+        pause(0.15)
+    }
+    abortNudge(
+        "submit_unconfirmed",
+        "Copilot did not clear the composer after the nudge was submitted.",
+        restoring: priorApp
+    )
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 switch args.first {
 case "progress":
@@ -288,6 +465,17 @@ case "progress":
     progress(bundleID: args[1], windowTitle: title, dock: args.contains("--dock"))
 case "apps":
     listApps()
+case "nudge":
+    guard args.count >= 3 else {
+        fail("usage", "nudge <ghapp-session-url> <message> [--expect-title <title>]")
+    }
+    var title: String?
+    if let i = args.firstIndex(of: "--expect-title"), i + 1 < args.count { title = args[i + 1] }
+    nudge(sessionURL: args[1], message: args[2], expectedTitle: title)
 default:
-    fail("usage", "usage: watcher-ax progress <bundle-id> [--window-title <text>] [--dock] | apps")
+    fail(
+        "usage",
+        "usage: watcher-ax progress <bundle-id> [--window-title <text>] [--dock] | "
+            + "nudge <ghapp-session-url> <message> [--expect-title <title>] | apps"
+    )
 }

@@ -288,6 +288,7 @@ struct SettingsView: View {
     @State private var topic = ""
     @State private var interval = 30.0
     @State private var renotify = false
+    @State private var autoNudgeAgentMerge = false
     @State private var error: String?
     @State private var loaded = false
 
@@ -308,6 +309,13 @@ struct SettingsView: View {
             Section("Polling") {
                 TextField("Seconds between checks", value: $interval, format: .number)
                 Toggle("Notify again for results that finished before the app restarted", isOn: $renotify)
+                Toggle(
+                    "Nudge Copilot Agent Merge after 5 idle minutes",
+                    isOn: $autoNudgeAgentMerge
+                )
+                Text("Uses macOS Accessibility to send one prompt when an open Agent Merge session and its completed PR stay unchanged. The currently viewed app may briefly lose focus.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("Away mode (ntfy)") {
                 TextField("Server", text: $server)
@@ -328,12 +336,14 @@ struct SettingsView: View {
         topic = s.ntfyTopic
         interval = s.pollInterval
         renotify = s.renotifyOnRestart
+        autoNudgeAgentMerge = s.autoNudgeAgentMerge
         loaded = true
     }
 
     private func save() {
         let patch: [String: Any] = [
-            "ntfy_server": server, "ntfy_topic": topic, "poll_interval": interval, "renotify_on_restart": renotify,
+            "ntfy_server": server, "ntfy_topic": topic, "poll_interval": interval,
+            "renotify_on_restart": renotify, "auto_nudge_agent_merge": autoNudgeAgentMerge,
         ]
         Task {
             error = await store.perform { try await $0.updateSettings(patch) }

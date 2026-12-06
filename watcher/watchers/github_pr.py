@@ -13,6 +13,7 @@ installed and authenticated (``gh auth status``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -76,7 +77,7 @@ def _run_gh_pr_view(pr_url: str) -> Dict[str, Any]:
             fails for any other reason (its stderr is included in the
             message).
     """
-    fields = "headRefOid,number,title,state,url,statusCheckRollup"
+    fields = "headRefOid,number,title,state,url,statusCheckRollup,reviews,reviewDecision"
     try:
         proc = run_gh("pr", "view", pr_url, "--json", fields, timeout=REQUEST_TIMEOUT_SECONDS)
     except FileNotFoundError as exc:
@@ -364,6 +365,34 @@ def _copilot_issues_suffix(pr_url: str) -> str:
     return f" - {open_issues} open Copilot review issue{'s' if open_issues != 1 else ''}"
 
 
+def _review_fingerprint(data: Dict[str, Any]) -> str:
+    """
+    Describe the latest review state so a new review response restarts stale timers.
+
+    Returns:
+        A compact, stable fingerprint; body content is hashed rather than retained.
+    """
+    reviews = []
+    for review in data.get("reviews") or []:
+        if not isinstance(review, dict):
+            continue
+        reviews.append(
+            (
+                str(((review.get("author") or {}).get("login") or "")),
+                str(review.get("state") or ""),
+                str(review.get("submittedAt") or ""),
+                hashlib.sha256(str(review.get("body") or "").encode("utf-8")).hexdigest()[:16],
+                str(review.get("id") or ""),
+            )
+        )
+    serialized = json.dumps(
+        {"decision": data.get("reviewDecision") or "", "reviews": reviews},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 def _latest_failure_time(rollup: List[Dict[str, Any]]) -> Optional[datetime]:
     """
     Find the latest completion time among failing checks.
@@ -523,6 +552,8 @@ class GitHubPRWatcher(Watcher):
         # finished when it was added - for a completion that's still
         # unacknowledged.
         self._checked_since_start = False
+        self.pr_state = ""
+        self.review_fingerprint = ""
 
     def default_label(self) -> str:
         """
@@ -602,6 +633,8 @@ class GitHubPRWatcher(Watcher):
 
         try:
             head_sha = data.get("headRefOid")
+            self.pr_state = str(data.get("state") or "").upper()
+            self.review_fingerprint = _review_fingerprint(data)
             status, detail = self._resolve_status(head_sha, data.get("statusCheckRollup") or [])
         except RuntimeError as exc:
             # A failed lookup must not be read as "nothing pending": that would

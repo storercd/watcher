@@ -43,6 +43,7 @@ class CheckResult:
     detail: str = ""
     newly_actionable: bool = False
     unacknowledged: bool = False
+    config_changed: bool = False
     checked_at: float = field(default_factory=time.time)
 
 

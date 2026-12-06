@@ -160,6 +160,7 @@ final class WatcherStore: ObservableObject {
     }
 
     func acknowledge(_ item: WatcherItem) { run { try await $0.acknowledge(id: item.id) } }
+    func nudgeCopilot(_ item: WatcherItem) { run { try await $0.nudgeCopilot(id: item.id) } }
     func remove(_ item: WatcherItem) { run { try await $0.removeWatcher(id: item.id) } }
     func pollNow() { run { try await $0.pollNow() } }
     func dismissUpdate() {
