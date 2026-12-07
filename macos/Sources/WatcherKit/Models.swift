@@ -12,6 +12,28 @@ private func representsMergedPullRequest(type: String, url: String?, detail: Str
     return isPullRequest && (normalizedDetail == "merged" || normalizedDetail.hasSuffix(" - merged"))
 }
 
+private func representsArchivedSession(type: String, detail: String) -> Bool {
+    let normalizedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return type == "copilot_session"
+        && (normalizedDetail == "archived" || normalizedDetail.contains(" - archived"))
+}
+
+private func detailWithoutCompletionTags(_ detail: String, tags: [String]) -> String {
+    var result = detail
+    for tag in tags {
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.caseInsensitiveCompare(tag) == .orderedSame {
+            return ""
+        }
+        result = result.replacingOccurrences(
+            of: " - \(tag)",
+            with: "",
+            options: [.caseInsensitive]
+        )
+    }
+    return result.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public var type: String
@@ -34,6 +56,18 @@ public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
     public var isMergedPullRequest: Bool {
         representsMergedPullRequest(type: type, url: url, detail: detail)
     }
+    public var isArchivedSession: Bool {
+        representsArchivedSession(type: type, detail: detail)
+    }
+    public var completionTags: [String] {
+        var tags: [String] = []
+        if isArchivedSession { tags.append("archived") }
+        if isMergedPullRequest { tags.append("merged") }
+        return tags
+    }
+    public var displayedDetail: String {
+        detailWithoutCompletionTags(detail, tags: completionTags)
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, type, label, notes, url, status, detail
@@ -54,6 +88,18 @@ public struct LinkedWatcherChild: Codable, Identifiable, Equatable, Sendable {
 
     public var isMergedPullRequest: Bool {
         representsMergedPullRequest(type: type, url: url, detail: detail)
+    }
+    public var isArchivedSession: Bool {
+        representsArchivedSession(type: type, detail: detail)
+    }
+    public var completionTags: [String] {
+        var tags: [String] = []
+        if isArchivedSession { tags.append("archived") }
+        if isMergedPullRequest { tags.append("merged") }
+        return tags
+    }
+    public var displayedDetail: String {
+        detailWithoutCompletionTags(detail, tags: completionTags)
     }
 }
 

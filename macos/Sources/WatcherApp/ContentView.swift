@@ -185,7 +185,9 @@ struct WatcherRow: View {
                     .frame(width: 22 * store.settings.fontScale)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        if let doneTag { doneBadge(doneTag) }
+                        ForEach(item.completionTags, id: \.self) { tag in
+                            CompletionBadge(tag: tag, font: font)
+                        }
                         Text(item.label).font(font(13, weight: .semibold))
                     }
                     Text(shownDetail)
@@ -223,30 +225,14 @@ struct WatcherRow: View {
         return "Alerts on: \(trigger.title) · checks every \(formatInterval(seconds))"
     }
 
-    // Watchers append " - merged" / " - archived" to the detail when the work is finished.
-    private static let doneTags = ["merged", "archived"]
-
-    private var doneTag: String? {
-        Self.doneTags.first { item.detail.lowercased().hasSuffix(" - \($0)") }
-    }
-
     private var shownDetail: String {
-        guard let tag = doneTag else {
-            return item.detail.isEmpty ? item.status.rawValue.capitalized : item.detail
-        }
-        let base = String(item.detail.dropLast(tag.count + 3))
-        return base.isEmpty ? item.status.rawValue.capitalized : base
-    }
-
-    private func doneBadge(_ tag: String) -> some View {
-        Text(tag.uppercased())
-            .font(font(9, weight: .bold))
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Capsule().fill(tag == "merged" ? Color.purple : Color.gray))
-            .foregroundStyle(.white)
+        item.displayedDetail.isEmpty ? item.status.rawValue.capitalized : item.displayedDetail
     }
 
     private var icon: String {
+        if item.isArchivedSession, (item.linkedChildren ?? []).isEmpty {
+            return "archivebox.fill"
+        }
         switch item.status {
         case .success: return "checkmark.circle.fill"
         case .failure: return "xmark.octagon.fill"
@@ -261,6 +247,7 @@ struct WatcherRow: View {
 
     private var color: Color {
         if item.isMergedPullRequest { return .purple }
+        if item.isArchivedSession, (item.linkedChildren ?? []).isEmpty { return .secondary }
         switch item.status {
         case .success: return .green
         case .failure: return .red
@@ -279,18 +266,22 @@ struct LinkedWatcherChildRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 7) {
-            Image(systemName: child.type == "copilot_session" ? "sparkles" : "arrow.triangle.branch")
+            Image(systemName: icon)
                 .foregroundStyle(color)
                 .font(font(11, .semibold))
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
+                    ForEach(child.completionTags, id: \.self) { tag in
+                        CompletionBadge(tag: tag, font: font)
+                    }
                     Text(child.label).font(font(10, .semibold))
                     Text(child.status.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
                         .font(font(9, .semibold))
                         .foregroundStyle(color)
                 }
-                Text(child.detail).font(font(10, .regular)).foregroundStyle(.secondary).lineLimit(2)
+                Text(child.displayedDetail)
+                    .font(font(10, .regular)).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()
             if let url = child.url.flatMap(URL.init(string:)) {
@@ -312,6 +303,7 @@ struct LinkedWatcherChildRow: View {
 
     private var color: Color {
         if child.isMergedPullRequest { return .purple }
+        if child.isArchivedSession { return .secondary }
         switch child.status {
         case .success: return .green
         case .failure: return .red
@@ -320,6 +312,24 @@ struct LinkedWatcherChildRow: View {
         case .building: return .blue
         case .idle, .unknown: return .secondary
         }
+    }
+
+    private var icon: String {
+        if child.isArchivedSession { return "archivebox.fill" }
+        return child.type == "copilot_session" ? "sparkles" : "arrow.triangle.branch"
+    }
+}
+
+struct CompletionBadge: View {
+    let tag: String
+    let font: (CGFloat, Font.Weight) -> Font
+
+    var body: some View {
+        Text(tag.uppercased())
+            .font(font(9, .bold))
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Capsule().fill(tag == "merged" ? Color.purple : Color.gray))
+            .foregroundStyle(.white)
     }
 }
 
