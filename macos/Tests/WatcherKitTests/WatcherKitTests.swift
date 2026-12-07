@@ -128,6 +128,29 @@ import Testing
         #expect(LongTermTrigger.available(for: "https://github.com/a/b/pull/1").contains(.checks))
         #expect(!LongTermTrigger.available(for: "https://github.com/a/b/issues/1").contains(.checks))
     }
+
+    @Test func identifiesMergedPullRequestsAcrossWatcherRepresentations() throws {
+        let itemJSON = #"""
+            {"id":"1","type":"github_item","label":"PR","notes":"","url":"https://github.com/a/b/pull/1",
+            "status":"success","detail":"Merged","last_checked":null,"unacknowledged":false}
+            """#
+        let item = try JSONDecoder().decode(WatcherItem.self, from: Data(itemJSON.utf8))
+        #expect(item.isMergedPullRequest)
+
+        let childJSON = #"""
+            {"id":"2","type":"github_pr","label":"PR #2","url":"https://github.com/a/b/pull/2",
+            "status":"success","detail":"All 6 checks passed - merged"}
+            """#
+        let child = try JSONDecoder().decode(LinkedWatcherChild.self, from: Data(childJSON.utf8))
+        #expect(child.isMergedPullRequest)
+
+        let sessionJSON = #"""
+            {"id":"3","type":"copilot_session","label":"Session","url":"abc",
+            "status":"success","detail":"Agent Merge task complete - merged"}
+            """#
+        let session = try JSONDecoder().decode(LinkedWatcherChild.self, from: Data(sessionJSON.utf8))
+        #expect(!session.isMergedPullRequest)
+    }
 }
 
 @Suite struct CopilotSessionTests {
