@@ -151,6 +151,26 @@ import Testing
         let session = try JSONDecoder().decode(LinkedWatcherChild.self, from: Data(sessionJSON.utf8))
         #expect(!session.isMergedPullRequest)
     }
+
+    @Test func identifiesArchivedSessionsInCombinedDetails() throws {
+        let itemJSON = #"""
+            {"id":"1","type":"copilot_session","label":"Session","notes":"","url":"abc",
+            "status":"success","detail":"Done - waiting for you - archived · PR #31: All checks passed",
+            "last_checked":null,"unacknowledged":false}
+            """#
+        let item = try JSONDecoder().decode(WatcherItem.self, from: Data(itemJSON.utf8))
+        #expect(item.isArchivedSession)
+        #expect(item.completionTags == ["archived"])
+        #expect(item.displayedDetail == "Done - waiting for you · PR #31: All checks passed")
+
+        let childJSON = #"""
+            {"id":"2","type":"copilot_session","label":"Copilot session","url":"abc",
+            "status":"success","detail":"Done - waiting for you - archived"}
+            """#
+        let child = try JSONDecoder().decode(LinkedWatcherChild.self, from: Data(childJSON.utf8))
+        #expect(child.isArchivedSession)
+        #expect(child.displayedDetail == "Done - waiting for you")
+    }
 }
 
 @Suite struct CopilotSessionTests {

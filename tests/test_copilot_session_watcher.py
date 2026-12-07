@@ -361,6 +361,36 @@ def test_linked_pr_is_combined_into_one_parent_action(tmp_path):
         assert watcher.check().unacknowledged is False
 
 
+def test_archived_linked_session_keeps_visible_marker(tmp_path):
+    """Combined PR details retain the session archive marker for presentation."""
+    (tmp_path / SID).mkdir()
+    (tmp_path / SID / "events.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in [ev("assistant.turn_start"), ev("assistant.turn_end")])
+    )
+    pr = {
+        "repository": "o/repo",
+        "number": 42,
+        "url": "https://github.com/o/repo/pull/42",
+        "state": "open",
+    }
+
+    def pr_check(child):
+        child.last_status = Status.SUCCESS
+        child.last_detail = "All 3 checks passed"
+        return CheckResult(status=Status.SUCCESS, detail=child.last_detail)
+
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", str(tmp_path)), mock.patch.object(
+        copilot_session, "associated_pr", return_value=pr
+    ), mock.patch.object(copilot_session, "is_archived", return_value=True), mock.patch.object(
+        GitHubPRWatcher, "check", pr_check
+    ):
+        watcher = CopilotSessionWatcher(SID)
+        result = watcher.check()
+
+    assert " - archived · PR #42:" in result.detail
+    assert watcher.linked_children()[0]["detail"].endswith(" - archived")
+
+
 def test_linked_pr_config_preserves_child_acknowledgment(tmp_path):
     """A restart retains the linked PR and its independently keyed acknowledgment."""
     watcher = CopilotSessionWatcher(
