@@ -6,6 +6,12 @@ public enum WatchStatus: String, Codable, Sendable {
     case needsInput = "needs_input"
 }
 
+private func representsMergedPullRequest(type: String, url: String?, detail: String) -> Bool {
+    let isPullRequest = type == "github_pr" || (type == "github_item" && url?.contains("/pull/") == true)
+    let normalizedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return isPullRequest && (normalizedDetail == "merged" || normalizedDetail.hasSuffix(" - merged"))
+}
+
 public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public var type: String
@@ -25,6 +31,9 @@ public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
     public var linkedChildren: [LinkedWatcherChild]?
 
     public var isLongTerm: Bool { category == "long_term" }
+    public var isMergedPullRequest: Bool {
+        representsMergedPullRequest(type: type, url: url, detail: detail)
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, type, label, notes, url, status, detail
@@ -42,6 +51,10 @@ public struct LinkedWatcherChild: Codable, Identifiable, Equatable, Sendable {
     public let url: String?
     public let status: WatchStatus
     public let detail: String
+
+    public var isMergedPullRequest: Bool {
+        representsMergedPullRequest(type: type, url: url, detail: detail)
+    }
 }
 
 /// Events a long-term watcher can alert on, as accepted by the API.

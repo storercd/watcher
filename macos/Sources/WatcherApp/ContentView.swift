@@ -94,7 +94,7 @@ struct ContentView: View {
     @ViewBuilder private func highlight(for item: WatcherItem) -> some View {
         if item.unacknowledged {
             switch item.status {
-            case .success: Color.green.opacity(0.28)
+            case .success: (item.isMergedPullRequest ? Color.purple : Color.green).opacity(0.28)
             case .failure: Color.red.opacity(0.28)
             case .approvalRequired: Color.yellow.opacity(0.28)
             case .needsInput: Color.orange.opacity(0.28)
@@ -260,6 +260,7 @@ struct WatcherRow: View {
     }
 
     private var color: Color {
+        if item.isMergedPullRequest { return .purple }
         switch item.status {
         case .success: return .green
         case .failure: return .red
@@ -310,6 +311,7 @@ struct LinkedWatcherChildRow: View {
     }
 
     private var color: Color {
+        if child.isMergedPullRequest { return .purple }
         switch child.status {
         case .success: return .green
         case .failure: return .red
