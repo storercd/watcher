@@ -15,6 +15,7 @@ import pytest
 
 from watcher.core.base import Status
 from watcher.watchers.github_pr import (
+    REQUIRED_CHECK_STALL_AFTER,
     GitHubPRWatcher,
     _active_copilot_session,
     _copilot_review_stalled,
@@ -32,6 +33,8 @@ def _no_copilot_events():
     """Keep tests offline: by default the PR timeline has no Copilot events."""
     with patch("watcher.watchers.github_pr._fetch_copilot_events", return_value=[]), patch(
         "watcher.watchers.github_pr._count_runs_awaiting_approval", return_value=0
+    ), patch(
+        "watcher.watchers.github_pr._fetch_required_status_checks", return_value=[]
     ), patch("watcher.watchers.github_pr._count_copilot_review_runs_in_progress", return_value=0), patch(
         "watcher.watchers.github_pr._copilot_review_stalled", return_value=False
     ), patch("watcher.watchers.github_pr._count_open_copilot_review_threads", return_value=0
@@ -50,6 +53,7 @@ def _status_context(state):
 def _pr_data(head_sha, rollup):
     return {
         "headRefOid": head_sha,
+        "baseRefName": "main",
         "number": 675,
         "title": "Some PR",
         "state": "OPEN",
@@ -224,6 +228,49 @@ class TestGitHubPRWatcherCheck:
         assert result.status == Status.SUCCESS
         assert result.newly_actionable is True
         assert watcher.last_head_sha == "sha2"
+
+    @patch("watcher.watchers.github_pr._fetch_required_status_checks", return_value=["build / test"])
+    @patch("watcher.watchers.github_pr._run_gh_pr_view")
+    def test_missing_required_check_becomes_needs_input_after_stall(self, mock_run, _required):
+        """A required check that never appears becomes actionable after ten minutes."""
+        committed = datetime.now(timezone.utc) - REQUIRED_CHECK_STALL_AFTER
+        data = _pr_data("sha1", [])
+        data["commits"] = [{"committedDate": committed.isoformat()}]
+        mock_run.return_value = data
+        watcher = self._make_watcher()
+
+        result = watcher.check()
+
+        assert result.status == Status.NEEDS_INPUT
+        assert "1 required check has not reported" in result.detail
+        assert "`build / test`" in result.detail
+
+    @patch("watcher.watchers.github_pr.time.time", return_value=1_000.0)
+    @patch("watcher.watchers.github_pr._fetch_required_status_checks", return_value=["build / test"])
+    @patch("watcher.watchers.github_pr._run_gh_pr_view")
+    def test_new_missing_required_check_starts_as_building(self, mock_run, _required, _time):
+        """A newly pushed commit gets a grace period before being called stalled."""
+        mock_run.return_value = _pr_data("sha1", [])
+        watcher = self._make_watcher()
+
+        result = watcher.check()
+
+        assert result.status == Status.BUILDING
+        assert "not reported yet" in result.detail
+
+    @patch("watcher.watchers.github_pr._fetch_required_status_checks", return_value=["build / test"])
+    @patch("watcher.watchers.github_pr._run_gh_pr_view")
+    def test_reported_required_check_uses_actual_check_state(self, mock_run, _required):
+        """A required context present in the rollup is classified from its run state."""
+        check = _check_run("SUCCESS")
+        check["name"] = "build / test"
+        mock_run.return_value = _pr_data("sha1", [check])
+        watcher = self._make_watcher()
+
+        result = watcher.check()
+
+        assert result.status == Status.SUCCESS
+        assert result.detail == "All 1 checks passed"
 
     @patch("watcher.watchers.github_pr._run_gh_pr_view")
     def test_gh_error_returns_error_status(self, mock_run):

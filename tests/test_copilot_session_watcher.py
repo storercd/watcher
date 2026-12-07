@@ -427,6 +427,33 @@ def test_linked_pr_does_not_alert_while_agent_merge_owns_work():
         assert marker == ""
 
 
+def test_completed_agent_merge_reports_missing_required_checks_as_input_needed():
+    """Task completion does not hide stalled required checks on the linked PR."""
+    watcher = CopilotSessionWatcher(
+        SID,
+        linked_pr_url="https://github.com/o/repo/pull/42",
+        linked_pr_repository="o/repo",
+        linked_pr_number=42,
+    )
+    watcher._pr_watcher.last_head_sha = "sha1#needs_input"
+    pr_result = CheckResult(
+        status=Status.NEEDS_INPUT,
+        detail="2 required checks have not reported: `build`, `validate`",
+    )
+
+    status, detail, marker = watcher._combine_linked_result(
+        Status.SUCCESS,
+        "Agent Merge task complete",
+        "task:complete",
+        pr_result,
+    )
+
+    assert status == Status.NEEDS_INPUT
+    assert "Agent Merge task complete" in detail
+    assert "2 required checks have not reported" in detail
+    assert marker == "session:task:complete|pr:sha1#needs_input"
+
+
 def test_linked_pr_reports_agent_merge_ready_when_github_is_clean():
     """An idle Agent Merge session becomes successful once GitHub is merge-ready."""
     watcher = CopilotSessionWatcher(
