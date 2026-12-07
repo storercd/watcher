@@ -17,8 +17,10 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.gh_cli import run_gh
@@ -39,6 +41,11 @@ _COPILOT_START_EVENT = "copilot_work_started"
 # A requested Copilot review that hasn't produced a run or review after this
 # long is considered stalled (GitHub sometimes drops automatic requests).
 COPILOT_REVIEW_STALL_AFTER = timedelta(minutes=10)
+
+# A required context that never appears after the head commit is likely a
+# trigger/ruleset problem rather than a check that is still starting.
+REQUIRED_CHECK_STALL_AFTER = timedelta(minutes=10)
+REQUIRED_CHECK_CACHE_SECONDS = 5 * 60
 
 _PR_URL_RE = re.compile(r"github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/(?P<number>\d+)")
 
@@ -78,8 +85,8 @@ def _run_gh_pr_view(pr_url: str) -> Dict[str, Any]:
             message).
     """
     fields = (
-        "headRefOid,number,title,state,url,isDraft,mergeable,mergeStateStatus,"
-        "statusCheckRollup,reviews,reviewDecision"
+        "headRefOid,number,title,state,url,isDraft,baseRefName,mergeable,mergeStateStatus,"
+        "commits,statusCheckRollup,reviews,reviewDecision"
     )
     try:
         proc = run_gh("pr", "view", pr_url, "--json", fields, timeout=REQUEST_TIMEOUT_SECONDS)
@@ -113,6 +120,112 @@ def _parse_ts(value: Optional[str]) -> Optional[datetime]:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _fetch_required_status_checks(pr_url: str, base_ref: str) -> List[str]:
+    """
+    Return required status-context names from applicable rules and branch protection.
+
+    GitHub omits never-created required checks from ``statusCheckRollup``. They
+    must therefore be discovered from the base branch's rules. Configuration
+    lookup is best-effort because older protection APIs can require elevated
+    permissions even though the PR itself is readable.
+
+    Returns:
+        A sorted, de-duplicated list of required context names.
+    """
+    match = _PR_URL_RE.search(pr_url)
+    if not match or not base_ref:
+        return []
+
+    prefix = f"repos/{match.group('owner')}/{match.group('repo')}"
+    encoded_ref = quote(base_ref, safe="")
+    contexts = set()
+
+    try:
+        rules = json.loads(_run_gh_api_strict(f"{prefix}/rules/branches/{encoded_ref}"))
+        contexts.update(_required_contexts_from_rules(rules))
+    except (RuntimeError, json.JSONDecodeError, TypeError):
+        pass
+
+    try:
+        protection = json.loads(
+            _run_gh_api_strict(f"{prefix}/branches/{encoded_ref}/protection/required_status_checks")
+        )
+        contexts.update(_required_contexts_from_protection(protection))
+    except (RuntimeError, json.JSONDecodeError, TypeError):
+        pass
+
+    return sorted(contexts)
+
+
+def _required_contexts_from_rules(payload: Any) -> set[str]:
+    """
+    Extract required status contexts from a branch-rules API response.
+
+    Returns:
+        The context names found in required-status-check rules.
+    """
+    contexts = set()
+    if not isinstance(payload, list):
+        return contexts
+    for rule in payload:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        required = (rule.get("parameters") or {}).get("required_status_checks") or []
+        contexts.update(
+            str(check["context"])
+            for check in required
+            if isinstance(check, dict) and check.get("context")
+        )
+    return contexts
+
+
+def _required_contexts_from_protection(payload: Any) -> set[str]:
+    """
+    Extract required status contexts from a legacy branch-protection response.
+
+    Returns:
+        The context names found in the protection configuration.
+    """
+    if not isinstance(payload, dict):
+        return set()
+    contexts = {str(context) for context in payload.get("contexts") or [] if context}
+    contexts.update(
+        str(check["context"])
+        for check in payload.get("checks") or []
+        if isinstance(check, dict) and check.get("context")
+    )
+    return contexts
+
+
+def _head_commit_time(data: Dict[str, Any]) -> Optional[datetime]:
+    """
+    Return the latest commit time included in ``gh pr view --json commits``.
+
+    Returns:
+        The newest parseable commit timestamp, or None.
+    """
+    timestamps = []
+    for commit in data.get("commits") or []:
+        if not isinstance(commit, dict):
+            continue
+        parsed = _parse_ts(commit.get("committedDate"))
+        if parsed:
+            timestamps.append(parsed)
+    return max(timestamps) if timestamps else None
+
+
+def _reported_check_names(rollup: List[Dict[str, Any]]) -> set[str]:
+    """Return check names present in the rollup, including legacy statuses."""
+    names = set()
+    for check in rollup:
+        if not isinstance(check, dict):
+            continue
+        name = check.get("name") or check.get("context")
+        if name:
+            names.add(str(name))
+    return names
 
 
 def _run_gh_api_strict(*args: str) -> str:
@@ -560,6 +673,11 @@ class GitHubPRWatcher(Watcher):
         self.mergeable = ""
         self.merge_state_status = ""
         self.review_fingerprint = ""
+        self._missing_checks_fingerprint = ""
+        self._missing_checks_since = 0.0
+        self._required_checks_base_ref = ""
+        self._required_checks_at = 0.0
+        self._required_checks: List[str] = []
 
     @property
     def ready_to_merge(self) -> bool:
@@ -603,7 +721,13 @@ class GitHubPRWatcher(Watcher):
         """
         return bool(_PR_URL_RE.search(url))
 
-    def _resolve_status(self, head_sha: Optional[str], rollup: List[Dict[str, Any]]) -> Tuple[Status, str]:
+    def _resolve_status(
+        self,
+        head_sha: Optional[str],
+        rollup: List[Dict[str, Any]],
+        base_ref: str = "",
+        head_committed_at: Optional[datetime] = None,
+    ) -> Tuple[Status, str]:
         """
         Combine the check rollup with the secondary GitHub lookups.
 
@@ -611,6 +735,33 @@ class GitHubPRWatcher(Watcher):
             The status and detail. A failed lookup propagates as ``RuntimeError``.
         """
         status, detail = _status_from_checks(rollup)
+        required = self._required_status_checks(base_ref)
+        missing = sorted(set(required) - _reported_check_names(rollup))
+        if missing:
+            fingerprint = "|".join((head_sha or "", *missing))
+            now = time.time()
+            if fingerprint != self._missing_checks_fingerprint:
+                self._missing_checks_fingerprint = fingerprint
+                self._missing_checks_since = now
+            missing_since = self._missing_checks_since
+            if head_committed_at:
+                committed_at = head_committed_at.timestamp()
+                missing_since = min(missing_since, committed_at) if missing_since else committed_at
+            elapsed = max(0.0, now - missing_since)
+            names = ", ".join(f"`{name}`" for name in missing)
+            if elapsed >= REQUIRED_CHECK_STALL_AFTER.total_seconds():
+                noun = "check has" if len(missing) == 1 else "checks have"
+                return (
+                    Status.NEEDS_INPUT,
+                    f"{len(missing)} required {noun} not reported: {names}",
+                )
+            noun = "check has" if len(missing) == 1 else "checks have"
+            return (
+                Status.BUILDING,
+                f"{len(missing)} required {noun} not reported yet: {names}",
+            )
+        self._missing_checks_fingerprint = ""
+        self._missing_checks_since = 0.0
 
         awaiting_approval = _count_runs_awaiting_approval(self.pr_url, head_sha) if head_sha else 0
 
@@ -641,6 +792,23 @@ class GitHubPRWatcher(Watcher):
             )
         return status, detail
 
+    def _required_status_checks(self, base_ref: str) -> List[str]:
+        """
+        Return cached required checks for the base branch.
+
+        Returns:
+            Required context names, refreshed at most once every five minutes.
+        """
+        now = time.time()
+        if (
+            base_ref != self._required_checks_base_ref
+            or now - self._required_checks_at >= REQUIRED_CHECK_CACHE_SECONDS
+        ):
+            self._required_checks = _fetch_required_status_checks(self.pr_url, base_ref)
+            self._required_checks_base_ref = base_ref
+            self._required_checks_at = now
+        return self._required_checks
+
     def check(self) -> CheckResult:
         """
         Poll the PR's status checks and report status/newly-actionable state.
@@ -662,7 +830,12 @@ class GitHubPRWatcher(Watcher):
             self.mergeable = str(data.get("mergeable") or "").upper()
             self.merge_state_status = str(data.get("mergeStateStatus") or "").upper()
             self.review_fingerprint = _review_fingerprint(data)
-            status, detail = self._resolve_status(head_sha, data.get("statusCheckRollup") or [])
+            status, detail = self._resolve_status(
+                head_sha,
+                data.get("statusCheckRollup") or [],
+                str(data.get("baseRefName") or ""),
+                _head_commit_time(data),
+            )
         except RuntimeError as exc:
             # A failed lookup must not be read as "nothing pending": that would
             # flip the status and re-alert once the connection returns.
