@@ -77,7 +77,10 @@ def _run_gh_pr_view(pr_url: str) -> Dict[str, Any]:
             fails for any other reason (its stderr is included in the
             message).
     """
-    fields = "headRefOid,number,title,state,url,statusCheckRollup,reviews,reviewDecision"
+    fields = (
+        "headRefOid,number,title,state,url,isDraft,mergeable,mergeStateStatus,"
+        "statusCheckRollup,reviews,reviewDecision"
+    )
     try:
         proc = run_gh("pr", "view", pr_url, "--json", fields, timeout=REQUEST_TIMEOUT_SECONDS)
     except FileNotFoundError as exc:
@@ -553,7 +556,28 @@ class GitHubPRWatcher(Watcher):
         # unacknowledged.
         self._checked_since_start = False
         self.pr_state = ""
+        self.is_draft = False
+        self.mergeable = ""
+        self.merge_state_status = ""
         self.review_fingerprint = ""
+
+    @property
+    def ready_to_merge(self) -> bool:
+        """
+        Whether GitHub considers this open, non-draft pull request merge-ready.
+
+        ``CLEAN`` folds together required checks, required reviews, and branch
+        protection rules into GitHub's own current merge assessment.
+
+        Returns:
+            True only when GitHub currently reports the PR as mergeable and clean.
+        """
+        return (
+            self.pr_state == "OPEN"
+            and not self.is_draft
+            and self.mergeable == "MERGEABLE"
+            and self.merge_state_status == "CLEAN"
+        )
 
     def default_label(self) -> str:
         """
@@ -634,6 +658,9 @@ class GitHubPRWatcher(Watcher):
         try:
             head_sha = data.get("headRefOid")
             self.pr_state = str(data.get("state") or "").upper()
+            self.is_draft = bool(data.get("isDraft"))
+            self.mergeable = str(data.get("mergeable") or "").upper()
+            self.merge_state_status = str(data.get("mergeStateStatus") or "").upper()
             self.review_fingerprint = _review_fingerprint(data)
             status, detail = self._resolve_status(head_sha, data.get("statusCheckRollup") or [])
         except RuntimeError as exc:

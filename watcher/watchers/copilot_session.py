@@ -609,6 +609,7 @@ class CopilotSessionWatcher(Watcher):
             and pr_result is not None
             and self._pr_watcher is not None
             and self._pr_watcher.pr_state == "OPEN"
+            and not self._pr_watcher.ready_to_merge
             and pr_result.status in (Status.SUCCESS, Status.FAILURE)
             and bool(self._pr_watcher.last_head_sha)
             and not is_archived(self.session_id)
@@ -728,13 +729,23 @@ class CopilotSessionWatcher(Watcher):
             return session_status, session_detail, session_marker
         pr_label = f"PR #{self.linked_pr_number}" if self.linked_pr_number else "Linked PR"
         pr_detail = f"{pr_label}: {pr_result.detail}"
+        agent_merge_ready = (
+            agent_merge_waiting
+            and pr_result.status == Status.SUCCESS
+            and self._pr_watcher is not None
+            and self._pr_watcher.ready_to_merge
+        )
         status = self._linked_parent_status(
-            session_status, pr_result.status, agent_merge_waiting
+            session_status, pr_result.status, agent_merge_waiting, agent_merge_ready
         )
         detail = (
             session_detail
             if session_status == Status.APPROVAL_REQUIRED
-            else f"{session_detail} · {pr_detail}"
+            else (
+                f"Ready to merge · {pr_detail}"
+                if agent_merge_ready
+                else f"{session_detail} · {pr_detail}"
+            )
         )
 
         if not status.is_actionable:
@@ -748,7 +759,10 @@ class CopilotSessionWatcher(Watcher):
 
     @staticmethod
     def _linked_parent_status(
-        session_status: Status, pr_status: Status, agent_merge_waiting: bool
+        session_status: Status,
+        pr_status: Status,
+        agent_merge_waiting: bool,
+        agent_merge_ready: bool = False,
     ) -> Status:
         """
         Select the parent status without alerting on PR work being handled by Copilot.
@@ -760,6 +774,8 @@ class CopilotSessionWatcher(Watcher):
             return session_status
         if pr_status == Status.BUILDING:
             return Status.BUILDING
+        if agent_merge_ready:
+            return Status.SUCCESS
         if pr_status in (Status.APPROVAL_REQUIRED, Status.NEEDS_INPUT, Status.FAILURE):
             return Status.IDLE if agent_merge_waiting and pr_status == Status.FAILURE else pr_status
         if pr_status == Status.ERROR:

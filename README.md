@@ -144,8 +144,10 @@ macOS Accessibility to target a session in Copilot Desktop. It is off by
 default because delivery briefly switches to the Desktop app. Enable it under
 Settings after granting Watcher Accessibility permission. Watcher never overwrites a
 draft in the message composer and permits one automatic nudge per unchanged
-stalled state, whether or not that session is currently selected in Desktop. A
-session, review, or head-commit change resets the timer.
+stalled state, whether or not that session is currently selected in Desktop.
+Once GitHub reports the open PR as clean and mergeable, Watcher shows **Ready
+to merge** and disables stale-session nudging for it. A session, review, or
+head-commit change resets the timer.
 
 Right-click a Copilot session watcher and choose **Nudge Copilot** to perform
 the same action immediately. This UI automation is intentionally separate from

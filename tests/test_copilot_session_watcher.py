@@ -397,6 +397,72 @@ def test_linked_pr_does_not_alert_while_agent_merge_owns_work():
         assert marker == ""
 
 
+def test_linked_pr_reports_agent_merge_ready_when_github_is_clean():
+    """An idle Agent Merge session becomes successful once GitHub is merge-ready."""
+    watcher = CopilotSessionWatcher(
+        SID,
+        linked_pr_url="https://github.com/o/repo/pull/42",
+        linked_pr_repository="o/repo",
+        linked_pr_number=42,
+    )
+    watcher._pr_watcher.pr_state = "OPEN"
+    watcher._pr_watcher.mergeable = "MERGEABLE"
+    watcher._pr_watcher.merge_state_status = "CLEAN"
+    watcher._pr_watcher.last_head_sha = "sha1"
+
+    status, detail, marker = watcher._combine_linked_result(
+        Status.IDLE,
+        "Watching PR #42 (agent merge)",
+        "",
+        CheckResult(status=Status.SUCCESS, detail="All 3 checks passed"),
+        True,
+    )
+
+    assert status == Status.SUCCESS
+    assert detail == "Ready to merge · PR #42: All 3 checks passed"
+    assert marker == "pr:sha1"
+
+
+def test_agent_merge_does_not_nudge_ready_pr(tmp_path):
+    """A clean PR is reported ready rather than treated as a stalled Agent Merge session."""
+    (tmp_path / SID).mkdir()
+    (tmp_path / SID / "events.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in [ev("assistant.turn_start"), ev("assistant.turn_end")])
+    )
+    pr = {
+        "repository": "o/repo",
+        "number": 42,
+        "url": "https://github.com/o/repo/pull/42",
+        "state": "open",
+    }
+
+    def pr_check(child):
+        child.last_status = Status.SUCCESS
+        child.last_detail = "All 3 checks passed"
+        child.last_head_sha = "sha1"
+        child.pr_state = "OPEN"
+        child.mergeable = "MERGEABLE"
+        child.merge_state_status = "CLEAN"
+        child.review_fingerprint = "reviews-1"
+        return CheckResult(status=Status.SUCCESS, detail=child.last_detail)
+
+    with mock.patch.object(copilot_session, "SESSION_STATE_DIR", str(tmp_path)), mock.patch.object(
+        copilot_session, "APP_DB_PATH", str(tmp_path / "none.db")
+    ), mock.patch.object(copilot_session, "agent_merge_pr", return_value="PR #42"), mock.patch.object(
+        copilot_session, "associated_pr", return_value=pr
+    ), mock.patch.object(GitHubPRWatcher, "check", pr_check), mock.patch.object(
+        copilot_session, "is_archived", return_value=False
+    ):
+        watcher = CopilotSessionWatcher(SID)
+        watcher.auto_nudge_agent_merge = True
+        result = watcher.check()
+
+        assert result.status == Status.SUCCESS
+        assert result.detail.startswith("Ready to merge")
+        assert watcher._agent_merge_stale_fingerprint is None
+        assert result.config_changed is False
+
+
 def test_agent_merge_nudges_once_after_five_idle_minutes(tmp_path):
     """An unchanged, open Agent Merge session with completed checks is nudged once."""
     from watcher.watchers.copilot_session import AGENT_MERGE_NUDGE_AFTER_SECONDS

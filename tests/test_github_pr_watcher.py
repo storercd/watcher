@@ -151,6 +151,22 @@ class TestGitHubPRWatcherCheck:
         assert result.newly_actionable is False
 
     @patch("watcher.watchers.github_pr._run_gh_pr_view")
+    def test_tracks_github_merge_readiness(self, mock_run):
+        """GitHub's clean, mergeable state identifies a ready open PR."""
+        data = _pr_data("sha1", [_check_run("SUCCESS")])
+        data.update(isDraft=False, mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+        mock_run.return_value = data
+        watcher = self._make_watcher()
+
+        watcher.check()
+
+        assert watcher.ready_to_merge is True
+
+        data["mergeStateStatus"] = "BLOCKED"
+        watcher.check()
+        assert watcher.ready_to_merge is False
+
+    @patch("watcher.watchers.github_pr._run_gh_pr_view")
     def test_forget_acknowledgment_makes_restart_notify_again(self, mock_run):
         """
         forget_acknowledgment() makes an already-acknowledged completion notify again.
