@@ -107,12 +107,52 @@ def _run_gh_pr_view(pr_url: str) -> Dict[str, Any]:
         raise RuntimeError(f"Could not parse gh output: {exc}") from exc
 
 
+def _repository_merge_method(owner: str, repository: str) -> str:
+    """
+    Return an enabled repository merge strategy, preferring GitHub's normal default.
+
+    Returns:
+        ``merge``, ``squash`` or ``rebase``.
+
+    Raises:
+        RuntimeError: If settings cannot be read or no merge strategy is enabled.
+    """
+    try:
+        proc = run_gh(
+            "api", f"repos/{owner}/{repository}", timeout=REQUEST_TIMEOUT_SECONDS
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "gh CLI not found. Install it from https://cli.github.com/ and run `gh auth login`."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"gh repository lookup timed out after {REQUEST_TIMEOUT_SECONDS}s") from exc
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"gh exited with code {proc.returncode}"
+        raise RuntimeError(stderr)
+    try:
+        settings = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not parse GitHub repository settings: {exc}") from exc
+
+    for method, enabled_key in (
+        ("merge", "allow_merge_commit"),
+        ("squash", "allow_squash_merge"),
+        ("rebase", "allow_rebase_merge"),
+    ):
+        if settings.get(enabled_key):
+            return method
+    raise RuntimeError("Repository has no enabled pull request merge methods")
+
+
 def _merge_gh_pr(pr_url: str) -> None:
     """
     Merge a pull request using GitHub's configured default merge behavior.
 
-    The REST merge endpoint omits ``merge_method`` so GitHub applies its
-    repository-level default among the enabled merge strategies.
+    GitHub's REST endpoint defaults to a merge commit, which fails when a
+    repository disables that strategy. Read the repository's enabled methods
+    and select the normal REST default when available, otherwise the first
+    enabled alternative.
 
     Raises:
         RuntimeError: If the PR cannot be merged by any logged-in account.
@@ -124,9 +164,18 @@ def _merge_gh_pr(pr_url: str) -> None:
         f"repos/{match.group('owner')}/{match.group('repo')}"
         f"/pulls/{match.group('number')}/merge"
     )
+    merge_method = _repository_merge_method(
+        match.group("owner"), match.group("repo")
+    )
     try:
         proc = run_gh_with_account_fallback(
-            "api", "--method", "PUT", endpoint, timeout=REQUEST_TIMEOUT_SECONDS
+            "api",
+            "--method",
+            "PUT",
+            endpoint,
+            "-f",
+            f"merge_method={merge_method}",
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
