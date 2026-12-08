@@ -152,6 +152,26 @@ import Testing
         #expect(!session.isMergedPullRequest)
     }
 
+    @Test func decodesMergeReadinessAcrossWatcherRepresentations() throws {
+        let item = try JSONDecoder().decode(
+            WatcherItem.self,
+            from: Data(#"{"id":"1","type":"github_pr","label":"PR","notes":"","url":"https://github.com/a/b/pull/1","status":"success","detail":"All checks passed","last_checked":null,"unacknowledged":true,"can_merge":true}"#.utf8)
+        )
+        #expect(item.isMergeReady)
+
+        let oldItem = try JSONDecoder().decode(
+            WatcherItem.self,
+            from: Data(#"{"id":"1","type":"github_pr","label":"PR","notes":"","url":"https://github.com/a/b/pull/1","status":"success","detail":"All checks passed","last_checked":null,"unacknowledged":true}"#.utf8)
+        )
+        #expect(!oldItem.isMergeReady)
+
+        let child = try JSONDecoder().decode(
+            LinkedWatcherChild.self,
+            from: Data(#"{"id":"2","type":"github_pr","label":"PR #2","url":"https://github.com/a/b/pull/2","status":"success","detail":"All checks passed","can_merge":true}"#.utf8)
+        )
+        #expect(child.canMerge)
+    }
+
     @Test func identifiesArchivedSessionsInCombinedDetails() throws {
         let itemJSON = #"""
             {"id":"1","type":"copilot_session","label":"Session","notes":"","url":"abc",

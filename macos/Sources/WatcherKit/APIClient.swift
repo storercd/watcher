@@ -82,6 +82,12 @@ public final class APIClient: @unchecked Sendable {
         try await send("POST", "/v1/watchers/\(id)/nudge")
     }
 
+    public func mergePullRequest(id: String, url: String?) async throws {
+        var body: [String: Any] = [:]
+        if let url { body["url"] = url }
+        try await send("POST", "/v1/watchers/\(id)/merge", body: body)
+    }
+
     public func terminalCommands() async throws -> [TerminalCommand] {
         try JSONDecoder().decode([TerminalCommand].self, from: try await send("GET", "/v1/processes"))
     }

@@ -229,6 +229,7 @@ class Engine:
         linked_children = getattr(watcher, "linked_children", None)
         if linked_children:
             snapshot["linked_children"] = linked_children()
+        snapshot["can_merge"] = bool(getattr(watcher, "can_merge", False))
         return snapshot
 
     def list_watchers(self) -> List[Dict[str, Any]]:
@@ -480,6 +481,44 @@ class Engine:
             self._save()
             snapshot = self.snapshot_watcher(watcher)
         self._publish({"type": "watcher_updated", "watcher": snapshot})
+        return snapshot
+
+    def merge_pull_request(self, watcher_id: str, url: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Merge a watched PR, or the linked PR owned by a Copilot session watcher.
+
+        Args:
+            watcher_id: The visible watcher that owns the PR.
+            url: Required for linked PR children and used to select the exact PR.
+
+        Returns:
+            The updated watcher snapshot.
+
+        Raises:
+            KeyError: If the watcher does not own a mergeable PR.
+            ValueError: If GitHub does not currently report the PR as ready.
+        """
+        with self._lock:
+            watcher = self.watchers.get(watcher_id)
+            if watcher is None:
+                raise KeyError(watcher_id)
+            merge = getattr(watcher, "merge", None)
+            if merge is None:
+                raise KeyError("Not a pull request watcher")
+        try:
+            if watcher.watcher_type == "copilot_session":
+                if not url:
+                    raise ValueError("'url' is required for a linked pull request")
+                merge(url)
+            else:
+                merge()
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
+        with self._lock:
+            snapshot = self.snapshot_watcher(watcher)
+            self._save()
+        self._publish({"type": "watcher_updated", "watcher": snapshot})
+        self.scheduler.poll_once_async(force=True)
         return snapshot
 
     def update_settings(self, changes: Dict[str, Any]) -> Dict[str, Any]:

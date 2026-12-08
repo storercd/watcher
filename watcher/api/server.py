@@ -31,7 +31,7 @@ API_PREFIX = "/v1"
 MAX_BODY_BYTES = 64 * 1024
 SSE_HEARTBEAT_SECONDS = 15.0
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
-WATCHER_PATH = re.compile(rf"^{API_PREFIX}/watchers/([^/]+)(?:/(acknowledge|nudge))?$")
+WATCHER_PATH = re.compile(rf"^{API_PREFIX}/watchers/([^/]+)(?:/(acknowledge|nudge|merge))?$")
 
 
 def _host_name(host_header: str) -> str:
@@ -224,6 +224,15 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ApiError(HTTPStatus.NOT_FOUND, "Unknown watcher")
             snapshot = engine.acknowledge(watcher_id) or engine.get_watcher(watcher_id)
             return HTTPStatus.OK, snapshot
+        if action == "merge":
+            body = self._read_json()
+            self._require_strings(body, ("url",))
+            try:
+                return HTTPStatus.OK, engine.merge_pull_request(watcher_id, body.get("url"))
+            except KeyError as exc:
+                raise ApiError(HTTPStatus.NOT_FOUND, "Unknown pull request watcher") from exc
+            except ValueError as exc:
+                raise ApiError(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
         try:
             return HTTPStatus.OK, engine.nudge_copilot(watcher_id)
         except KeyError as exc:

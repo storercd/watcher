@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from watcher.core.base import CheckResult, Status, Watcher
-from watcher.core.gh_cli import run_gh
+from watcher.core.gh_cli import run_gh, run_gh_with_account_fallback
 from watcher.core.registry import register
 
 REQUEST_TIMEOUT_SECONDS = 20
@@ -105,6 +105,94 @@ def _run_gh_pr_view(pr_url: str) -> Dict[str, Any]:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"Could not parse gh output: {exc}") from exc
+
+
+def _repository_merge_method(owner: str, repository: str) -> str:
+    """
+    Return an enabled repository merge strategy, preferring GitHub's normal default.
+
+    Returns:
+        ``merge``, ``squash`` or ``rebase``.
+
+    Raises:
+        RuntimeError: If settings cannot be read or no merge strategy is enabled.
+    """
+    try:
+        proc = run_gh(
+            "api", f"repos/{owner}/{repository}", timeout=REQUEST_TIMEOUT_SECONDS
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "gh CLI not found. Install it from https://cli.github.com/ and run `gh auth login`."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"gh repository lookup timed out after {REQUEST_TIMEOUT_SECONDS}s") from exc
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"gh exited with code {proc.returncode}"
+        raise RuntimeError(stderr)
+    try:
+        settings = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not parse GitHub repository settings: {exc}") from exc
+
+    for method, enabled_key in (
+        ("merge", "allow_merge_commit"),
+        ("squash", "allow_squash_merge"),
+        ("rebase", "allow_rebase_merge"),
+    ):
+        if settings.get(enabled_key):
+            return method
+    raise RuntimeError("Repository has no enabled pull request merge methods")
+
+
+def _merge_gh_pr(pr_url: str) -> None:
+    """
+    Merge a pull request using GitHub's configured default merge behavior.
+
+    GitHub's REST endpoint defaults to a merge commit, which fails when a
+    repository disables that strategy. Read the repository's enabled methods
+    and select the normal REST default when available, otherwise the first
+    enabled alternative.
+
+    Raises:
+        RuntimeError: If the PR cannot be merged by any logged-in account.
+    """
+    match = _PR_URL_RE.search(pr_url)
+    if not match:
+        raise RuntimeError("Not a GitHub pull request URL")
+    endpoint = (
+        f"repos/{match.group('owner')}/{match.group('repo')}"
+        f"/pulls/{match.group('number')}/merge"
+    )
+    merge_method = _repository_merge_method(
+        match.group("owner"), match.group("repo")
+    )
+    try:
+        proc = run_gh_with_account_fallback(
+            "api",
+            "--method",
+            "PUT",
+            endpoint,
+            "-f",
+            f"merge_method={merge_method}",
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "gh CLI not found. Install it from https://cli.github.com/ and run `gh auth login`."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"gh pr merge timed out after {REQUEST_TIMEOUT_SECONDS}s") from exc
+
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"gh exited with code {proc.returncode}"
+        raise RuntimeError(stderr)
+    try:
+        result = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not parse GitHub merge response: {exc}") from exc
+    if not result.get("merged", True):
+        raise RuntimeError(str(result.get("message") or "GitHub did not merge the pull request"))
 
 
 def _parse_ts(value: Optional[str]) -> Optional[datetime]:
@@ -696,6 +784,27 @@ class GitHubPRWatcher(Watcher):
             and self.mergeable == "MERGEABLE"
             and self.merge_state_status == "CLEAN"
         )
+
+    @property
+    def can_merge(self) -> bool:
+        """Whether the UI may offer an explicit merge action."""
+        return self.ready_to_merge
+
+    def merge(self) -> None:
+        """
+        Merge this pull request after validating the watched GitHub state.
+
+        Raises:
+            ValueError: If the latest GitHub state is not merge-ready.
+        """
+        if not self.ready_to_merge:
+            raise ValueError("Pull request is not currently reported as merge-ready")
+        _merge_gh_pr(self.pr_url)
+        self.pr_state = "MERGED"
+        self.mergeable = ""
+        self.merge_state_status = ""
+        self.unacknowledged = False
+        self.last_detail = f"{self.last_detail} - merged"
 
     def default_label(self) -> str:
         """

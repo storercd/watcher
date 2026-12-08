@@ -265,3 +265,38 @@ def test_linked_session_suppresses_standalone_pr_notification(engine):
     parent.unacknowledged = True
     assert engine.acknowledge(parent.id) is not None
     assert pr_watcher.unacknowledged is False
+
+
+def test_merge_pull_request_targets_direct_watcher(engine, monkeypatch):
+    """A direct PR watcher merges through its own URL and publishes the update."""
+    watcher = GitHubPRWatcher("https://github.com/o/repo/pull/42")
+    watcher.pr_state = "OPEN"
+    watcher.mergeable = "MERGEABLE"
+    watcher.merge_state_status = "CLEAN"
+    engine.watchers[watcher.id] = watcher
+    merged = []
+    monkeypatch.setattr("watcher.watchers.github_pr._merge_gh_pr", merged.append)
+    monkeypatch.setattr(engine.scheduler, "poll_once_async", lambda force=False: None)
+    events = []
+    engine.subscribe(events.append)
+
+    snapshot = engine.merge_pull_request(watcher.id)
+
+    assert merged == [watcher.pr_url]
+    assert snapshot["can_merge"] is False
+    assert events[-1] == {"type": "watcher_updated", "watcher": snapshot}
+
+
+def test_merge_pull_request_rejects_other_linked_url(engine):
+    """A linked Copilot merge may only target the PR associated by the session DB."""
+    pr_url = "https://github.com/o/repo/pull/42"
+    parent = CopilotSessionWatcher(
+        "11111111-2222-3333-4444-555555555555",
+        linked_pr_url=pr_url,
+        linked_pr_repository="o/repo",
+        linked_pr_number=42,
+    )
+    engine.watchers[parent.id] = parent
+
+    with pytest.raises(ValueError, match="Unknown linked pull request"):
+        engine.merge_pull_request(parent.id, "https://github.com/o/other/pull/1")

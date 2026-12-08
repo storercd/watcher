@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var editing: WatcherItem?
     @State private var adding = false
     @State private var tab: WatchTab = .immediate
+    @State private var mergeTarget: MergeTarget?
 
     private func items(in tab: WatchTab) -> [WatcherItem] {
         store.visibleWatchers.filter { $0.isLongTerm == (tab == .longTerm) }
@@ -89,6 +90,16 @@ struct ContentView: View {
         .alert("Something went wrong", isPresented: Binding(
             get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })
         ) { Button("OK") {} } message: { Text(store.errorMessage ?? "") }
+        .alert(item: $mergeTarget) { target in
+            Alert(
+                title: Text("Merge \(target.label)?"),
+                message: Text("Watcher will merge this pull request using an authenticated GitHub account. Agent Merge does not need to be enabled."),
+                primaryButton: .destructive(Text("Merge")) {
+                    store.mergePullRequest(watcherID: target.watcherID, url: target.url)
+                },
+                secondaryButton: .cancel()
+            )
+        }
     }
 
     @ViewBuilder private func highlight(for item: WatcherItem) -> some View {
@@ -127,7 +138,9 @@ struct ContentView: View {
         } else {
             List {
                 ForEach(shown) { item in
-                    WatcherRow(item: item)
+                    WatcherRow(item: item) { child in
+                        mergeTarget = MergeTarget(watcherID: item.id, child: child)
+                    }
                         .contentShape(Rectangle())
                         .onTapGesture { open(item) }
                         .listRowInsets(EdgeInsets())
@@ -143,6 +156,11 @@ struct ContentView: View {
                             if item.type == "copilot_session" {
                                 Button("Nudge Copilot") { store.nudgeCopilot(item) }
                             }
+                            if item.isMergeReady, let url = item.url {
+                                Button("Merge Pull Request…") {
+                                    mergeTarget = MergeTarget(watcherID: item.id, label: item.label, url: url)
+                                }
+                            }
                             Button("Move to Top") { store.moveToEdge(item, in: shown, top: true) }
                                 .disabled(shown.first?.id == item.id)
                             Button("Move to Bottom") { store.moveToEdge(item, in: shown, top: false) }
@@ -157,9 +175,27 @@ struct ContentView: View {
     }
 }
 
+private struct MergeTarget: Identifiable {
+    let watcherID: String
+    let label: String
+    let url: String?
+    var id: String { "\(watcherID):\(url ?? label)" }
+
+    init(watcherID: String, label: String, url: String?) {
+        self.watcherID = watcherID
+        self.label = label
+        self.url = url
+    }
+
+    init(watcherID: String, child: LinkedWatcherChild) {
+        self.init(watcherID: watcherID, label: child.label, url: child.url)
+    }
+}
+
 struct WatcherRow: View {
     @EnvironmentObject var store: WatcherStore
     let item: WatcherItem
+    let merge: (LinkedWatcherChild) -> Void
     @State private var expanded = true
 
     private func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
@@ -212,7 +248,7 @@ struct WatcherRow: View {
 
             if expanded {
                 ForEach(item.linkedChildren ?? []) { child in
-                    LinkedWatcherChildRow(child: child, font: font)
+                    LinkedWatcherChildRow(child: child, font: font, merge: merge)
                 }
             }
         }
@@ -263,6 +299,7 @@ struct WatcherRow: View {
 struct LinkedWatcherChildRow: View {
     let child: LinkedWatcherChild
     let font: (CGFloat, Font.Weight) -> Font
+    let merge: (LinkedWatcherChild) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 7) {
@@ -285,6 +322,17 @@ struct LinkedWatcherChildRow: View {
             }
             Spacer()
             if let url = child.url.flatMap(URL.init(string:)) {
+                if child.canMerge {
+                    Button {
+                        merge(child)
+                    } label: {
+                        Image(systemName: "arrow.triangle.merge")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                    .help("Merge \(child.label)")
+                }
                 Button {
                     NSWorkspace.shared.open(url)
                 } label: {
@@ -299,6 +347,14 @@ struct LinkedWatcherChildRow: View {
         .padding(.vertical, 4)
         .background(Color.primary.opacity(0.025))
         .contentShape(Rectangle())
+        .contextMenu {
+            if child.canMerge {
+                Button("Merge Pull Request…") { merge(child) }
+            }
+            if let url = child.url.flatMap(URL.init(string:)) {
+                Button("Open in Browser") { NSWorkspace.shared.open(url) }
+            }
+        }
     }
 
     private var color: Color {

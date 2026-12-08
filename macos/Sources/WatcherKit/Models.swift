@@ -51,6 +51,9 @@ public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
     /// Seconds between checks for this watcher; nil uses the global interval.
     public var pollInterval: Double?
     public var linkedChildren: [LinkedWatcherChild]?
+    public var canMerge: Bool?
+
+    public var isMergeReady: Bool { canMerge == true }
 
     public var isLongTerm: Bool { category == "long_term" }
     public var isMergedPullRequest: Bool {
@@ -75,6 +78,7 @@ public struct WatcherItem: Codable, Identifiable, Equatable, Sendable {
         case unacknowledged, category, trigger
         case pollInterval = "poll_interval"
         case linkedChildren = "linked_children"
+        case canMerge = "can_merge"
     }
 }
 
@@ -85,6 +89,23 @@ public struct LinkedWatcherChild: Codable, Identifiable, Equatable, Sendable {
     public let url: String?
     public let status: WatchStatus
     public let detail: String
+    public var canMerge: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, type, label, url, status, detail
+        case canMerge = "can_merge"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        type = try c.decode(String.self, forKey: .type)
+        label = try c.decode(String.self, forKey: .label)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        status = try c.decode(WatchStatus.self, forKey: .status)
+        detail = try c.decode(String.self, forKey: .detail)
+        canMerge = try c.decodeIfPresent(Bool.self, forKey: .canMerge) ?? false
+    }
 
     public var isMergedPullRequest: Bool {
         representsMergedPullRequest(type: type, url: url, detail: detail)
