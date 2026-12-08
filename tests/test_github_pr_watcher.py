@@ -22,6 +22,7 @@ from watcher.watchers.github_pr import (
     _count_open_copilot_review_threads,
     _count_previously_missed_copilot_issues,
     _default_label_from_url,
+    _merge_gh_pr,
     _status_from_checks,
 )
 
@@ -169,6 +170,38 @@ class TestGitHubPRWatcherCheck:
         data["mergeStateStatus"] = "BLOCKED"
         watcher.check()
         assert watcher.ready_to_merge is False
+
+    @patch("watcher.watchers.github_pr._merge_gh_pr")
+    def test_merge_requires_current_github_readiness(self, merge):
+        """Manual merge is rejected unless the last poll is merge-ready."""
+        watcher = self._make_watcher()
+
+        with pytest.raises(ValueError, match="not currently reported as merge-ready"):
+            watcher.merge()
+
+        watcher.pr_state = "OPEN"
+        watcher.is_draft = False
+        watcher.mergeable = "MERGEABLE"
+        watcher.merge_state_status = "CLEAN"
+        watcher.merge()
+
+        merge.assert_called_once_with(PR_URL)
+        assert watcher.pr_state == "MERGED"
+        assert watcher.can_merge is False
+
+    def test_merge_uses_github_rest_endpoint_and_account_fallback(self):
+        """The manual merge leaves method selection to GitHub and uses all accounts."""
+        proc = MagicMock(returncode=0, stdout='{"merged": true}', stderr="")
+        with patch("watcher.watchers.github_pr.run_gh_with_account_fallback", return_value=proc) as run:
+            _merge_gh_pr(PR_URL)
+
+        run.assert_called_once_with(
+            "api",
+            "--method",
+            "PUT",
+            "repos/INRIX/OSM-Map-Processing/pulls/675/merge",
+            timeout=20,
+        )
 
     @patch("watcher.watchers.github_pr._run_gh_pr_view")
     def test_forget_acknowledgment_makes_restart_notify_again(self, mock_run):

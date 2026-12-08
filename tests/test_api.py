@@ -177,3 +177,16 @@ def test_nudge_endpoint_targets_copilot_watcher(server):
     status, created = call(server, "POST", "/v1/watchers", {"url": "fake://one"})
     assert status == 201
     assert call(server, "POST", f"/v1/watchers/{created['id']}/nudge")[0] == 404
+
+
+def test_merge_endpoint_targets_watchers_pr(server):
+    """The merge endpoint dispatches direct and linked PR requests."""
+    with mock.patch.object(server.engine, "merge_pull_request", return_value={"id": "w"}) as merge:
+        assert call(
+            server,
+            "POST",
+            "/v1/watchers/w/merge",
+            {"url": "https://github.com/o/repo/pull/42"},
+        ) == (200, {"id": "w"})
+
+    merge.assert_called_once_with("w", "https://github.com/o/repo/pull/42")

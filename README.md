@@ -153,6 +153,12 @@ Right-click a Copilot session watcher and choose **Nudge Copilot** to perform
 the same action immediately. This UI automation is intentionally separate from
 the session event log: `events.jsonl` is read-only state, not an input queue.
 
+When GitHub reports an associated PR as clean and mergeable, its child row also
+shows a small merge button beside **Open**. The same action is available from
+the PR row's context menu. It asks for confirmation, is independent of Agent
+Merge being enabled, and retries the merge with each GitHub account logged into
+`gh` until one has permission.
+
 ### Running app progress watcher (macOS)
 
 Click **+**, then **Running app…** to pick an app (stored as

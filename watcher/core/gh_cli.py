@@ -144,3 +144,47 @@ def run_gh(*args: str, timeout: float) -> "subprocess.CompletedProcess[str]":
         if retry.returncode == 0:
             return retry
     return proc
+
+
+def run_gh_with_account_fallback(
+    *args: str, timeout: float
+) -> "subprocess.CompletedProcess[str]":
+    """
+    Run a mutating ``gh`` command with every available logged-in account.
+
+    Unlike :func:`run_gh`, which retries only unmistakable repository access
+    failures, this retries any nonzero result because GitHub's permission and
+    merge-policy errors vary by command and API response. It is intended for
+    explicit user actions, not polling.
+
+    Returns:
+        The first successful result, otherwise the final account's failed
+        result (or the original result when no other accounts are available).
+    """
+    proc = subprocess.run(
+        gh_command(*args), capture_output=True, text=True, timeout=timeout, check=False
+    )
+    if proc.returncode == 0:
+        return proc
+
+    last = proc
+    for account in _logged_in_accounts(timeout):
+        token = _token_for(account, timeout)
+        if not token:
+            continue
+        env = {**os.environ, "GH_TOKEN": token}
+        env.pop("GITHUB_TOKEN", None)
+        try:
+            last = subprocess.run(
+                gh_command(*args),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        if last.returncode == 0:
+            return last
+    return last

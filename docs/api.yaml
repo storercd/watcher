@@ -78,6 +78,17 @@ paths:
         "200": {description: Nudge submitted, content: {application/json: {schema: {$ref: "#/components/schemas/Watcher"}}}}
         "404": {description: Unknown Copilot session watcher}
         "422": {description: Session missing, archived, busy, has a nonempty composer, or Accessibility delivery failed}
+  /v1/watchers/{id}/merge:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+    post:
+      summary: Merge a merge-ready watched pull request
+      description: Uses every authenticated gh account until one can merge. Linked PRs require their exact URL in the request body.
+      requestBody:
+        content: {application/json: {schema: {type: object, properties: {url: {type: string, description: Exact linked child PR URL; required for Copilot session watchers}}}}}
+      responses:
+        "200": {description: Pull request merged, content: {application/json: {schema: {$ref: "#/components/schemas/Watcher"}}}}
+        "404": {description: Unknown pull request watcher}
+        "422": {description: Pull request is not merge-ready or GitHub rejected the merge}
   /v1/processes:
     get:
       summary: Commands currently running in a terminal (foreground children of an interactive shell), for the process picker; watch one with a proc:// URL
@@ -146,6 +157,7 @@ components:
         detail: {type: string}
         last_checked: {type: number, nullable: true, description: Unix seconds; null if never checked}
         unacknowledged: {type: boolean, description: Actionable result still awaiting acknowledgment}
+        can_merge: {type: boolean, description: Whether GitHub currently reports the watched PR as merge-ready}
         linked_children:
           type: array
           description: Independently openable children owned by one parent alert
@@ -158,6 +170,7 @@ components:
               url: {type: string, nullable: true}
               status: {type: string}
               detail: {type: string}
+              can_merge: {type: boolean, description: Whether this linked PR is currently merge-ready}
     Settings:
       type: object
       properties:

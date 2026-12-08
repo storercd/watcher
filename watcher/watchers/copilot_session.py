@@ -817,9 +817,29 @@ class CopilotSessionWatcher(Watcher):
                 "url": self.linked_pr_url,
                 "status": self._pr_watcher.last_status.value,
                 "detail": self._pr_watcher.last_detail,
+                "can_merge": self._pr_watcher.can_merge,
             }
         )
         return children
+
+    @property
+    def can_merge(self) -> bool:
+        """Whether the associated PR may be merged from the watcher UI."""
+        return bool(self._pr_watcher and self._pr_watcher.can_merge)
+
+    def merge(self, pr_url: str) -> None:
+        """
+        Merge the PR associated with this Copilot session.
+
+        Args:
+            pr_url: The linked child URL selected by the UI.
+
+        Raises:
+            ValueError: If the URL is not the associated, merge-ready PR.
+        """
+        if not self._pr_watcher or pr_url != self.linked_pr_url:
+            raise ValueError("Unknown linked pull request")
+        self._pr_watcher.merge()
 
     def acknowledge(self) -> None:
         """Mark the current turn/prompt as seen."""
