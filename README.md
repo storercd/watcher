@@ -85,7 +85,7 @@ bumped by hand in `watcher/__init__.py` only for notable milestones.
 ## Running it
 
 If you'd rather run from source (e.g. to make changes). This needs Python
-3.9+ and Swift 5.9+ (Xcode or the Command Line Tools):
+3.12+ and Swift 5.9+ (Xcode or the Command Line Tools):
 
 ```bash
 pip install -r requirements.txt
@@ -343,7 +343,8 @@ pytest
 ```
 
 Both run automatically on every pull request via the `CI` GitHub Actions
-workflow (`.github/workflows/ci.yml`), across Python 3.9–3.12.
+workflow (`.github/workflows/ci.yml`), across all currently supported
+Python versions (3.12–3.15).
 
 ## Known limitations / next steps
 
