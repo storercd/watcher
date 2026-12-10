@@ -13,6 +13,10 @@ types are ignored.
 
 A finished turn with a pending scheduled automation (clock icon) is idle, not done.
 
+For GitHub-hosted cloud sessions, Desktop's host metadata selects the owning
+GitHub account and ``gh api`` reads the same SDK events from Mission Control.
+No session is resumed or changed to read its history.
+
 Archived sessions (per the app's ``data.db``) keep their status, with " - archived"
 appended to the detail, like merged PRs.
 """
@@ -26,7 +30,7 @@ import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from watcher.core import ax_helper
+from watcher.core import ax_helper, copilot_remote
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.registry import register
 from watcher.watchers.github_pr import GitHubPRWatcher
@@ -182,6 +186,22 @@ class _SessionState:
         return Status.IDLE, "No activity yet", ""
 
 
+_EVENT_HANDLERS = {
+    "session.start": _SessionState.reset,
+    "session.resume": _SessionState.reset,
+    "user.message": _SessionState.turn_start,
+    "assistant.turn_start": _SessionState.turn_start,
+    "assistant.turn_end": _SessionState.turn_end,
+    "tool.execution_start": _SessionState.tool_start,
+    "tool.execution_complete": _SessionState.tool_end,
+    "permission.requested": _SessionState.perm_start,
+    "permission.completed": _SessionState.perm_end,
+    "abort": _SessionState.abort,
+    "session.shutdown": _SessionState.shutdown,
+    "session.task_complete": _SessionState.complete_task,
+}
+
+
 def derive_status(events: List[Dict[str, Any]]) -> Tuple[Status, str, str]:
     """
     Fold an event list into (status, detail, marker).
@@ -193,26 +213,12 @@ def derive_status(events: List[Dict[str, Any]]) -> Tuple[Status, str, str]:
         A tuple of (status, detail, marker).
     """
     state = _SessionState()
-    handlers = {
-        "session.start": state.reset,
-        "session.resume": state.reset,
-        "user.message": state.turn_start,
-        "assistant.turn_start": state.turn_start,
-        "assistant.turn_end": state.turn_end,
-        "tool.execution_start": state.tool_start,
-        "tool.execution_complete": state.tool_end,
-        "permission.requested": state.perm_start,
-        "permission.completed": state.perm_end,
-        "abort": state.abort,
-        "session.shutdown": state.shutdown,
-        "session.task_complete": state.complete_task,
-    }
     for event in events:
-        handler = handlers.get(event.get("type"))
+        handler = _EVENT_HANDLERS.get(event.get("type"))
         if handler is None:
             continue
         data = event.get("data")
-        handler(event, data if isinstance(data, dict) else {})
+        handler(state, event, data if isinstance(data, dict) else {})
     return state.result()
 
 
@@ -345,9 +351,8 @@ def app_title(session_id: str, db_path: str = APP_DB_PATH) -> str:
     """
     The session title shown in the Copilot app.
 
-    The app stores it in the ``workspaces`` table (``name``); sessions started from a
-    GitHub issue keep the placeholder ``New session`` in ``workspace.yaml``. Any
-    failure to read it means "no title".
+    Project titles are stored in ``workspaces.name`` and chat titles in
+    ``sessions.title``. Any failure to read either source means "no title".
 
     Returns:
         The title, or an empty string if unavailable.
@@ -357,16 +362,22 @@ def app_title(session_id: str, db_path: str = APP_DB_PATH) -> str:
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1)
         try:
-            row = conn.execute(
+            for sql in (
                 "SELECT name FROM workspaces WHERE (session_id = ? OR id = ?) "
                 "AND name IS NOT NULL AND name != '' LIMIT 1",
-                (session_id, session_id),
-            ).fetchone()
+                "SELECT title FROM sessions WHERE id = ? AND title IS NOT NULL AND title != '' LIMIT 1",
+            ):
+                try:
+                    row = conn.execute(sql, (session_id,) * sql.count("?")).fetchone()
+                except sqlite3.Error:
+                    continue
+                if row:
+                    return str(row[0]).strip()
         finally:
             conn.close()
     except sqlite3.Error:
         return ""
-    return str(row[0]).strip() if row else ""
+    return ""
 
 
 def associated_pr(session_id: str, db_path: str = APP_DB_PATH) -> Dict[str, Any]:
@@ -414,7 +425,7 @@ def associated_pr(session_id: str, db_path: str = APP_DB_PATH) -> Dict[str, Any]
 
 @register
 class CopilotSessionWatcher(Watcher):
-    """Watches a local GitHub Copilot app session via its events.jsonl."""
+    """Watch local event logs or GitHub-hosted cloud session events."""
 
     watcher_type = "copilot_session"
     dynamic_label = True
@@ -461,6 +472,7 @@ class CopilotSessionWatcher(Watcher):
         self._agent_merge_stale_since: Optional[float] = None
         self.agent_merge_last_nudged_fingerprint = agent_merge_last_nudged_fingerprint
         self._agent_merge_nudge_detail = ""
+        self._cloud_reader = copilot_remote.CloudEventReader()
 
     @property
     def session_dir(self) -> str:
@@ -533,12 +545,14 @@ class CopilotSessionWatcher(Watcher):
         Returns:
             The result of inspecting the session.
         """
-        path = os.path.join(self.session_dir, "events.jsonl")
         try:
-            status, detail, marker = derive_status(_read_events(path))
+            status, detail, marker = derive_status(self._read_session_events())
         except OSError as exc:
             detail = f"Cannot read session log: {exc.strerror or exc}"
-            self.last_status, self.last_detail = Status.ERROR, detail
+            self._session_status = self.last_status = Status.ERROR
+            self._session_detail = self.last_detail = detail
+            self.unacknowledged = False
+            self._track_agent_merge_nudge(False, "", None)
             return CheckResult(status=Status.ERROR, detail=detail)
 
         children = []
@@ -591,6 +605,12 @@ class CopilotSessionWatcher(Watcher):
             unacknowledged=unacknowledged,
             config_changed=config_changed,
         )
+
+    def _read_session_events(self) -> List[Dict[str, Any]]:
+        cloud = copilot_remote.cloud_session(self.session_id, APP_DB_PATH)
+        if cloud is not None:
+            return self._cloud_reader.read(cloud, tuple(_EVENT_HANDLERS))
+        return _read_events(os.path.join(self.session_dir, "events.jsonl"))
 
     def _track_agent_merge_nudge(
         self,
@@ -667,6 +687,12 @@ class CopilotSessionWatcher(Watcher):
         Raises:
             AxHelperError: If Accessibility delivery cannot be completed.
         """
+        try:
+            cloud = copilot_remote.cloud_session(self.session_id, APP_DB_PATH)
+        except copilot_remote.RemoteSessionError as exc:
+            raise ax_helper.AxHelperError(str(exc)) from exc
+        if cloud is not None:
+            raise ax_helper.AxHelperError("Agent Merge nudging is only supported for local sessions")
         if not os.path.isfile(os.path.join(self.session_dir, "events.jsonl")):
             raise ax_helper.AxHelperError("Copilot session is no longer available locally")
         if is_archived(self.session_id):
