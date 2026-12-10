@@ -19,6 +19,17 @@ macOS app (pick it from the Add dialog's "Running app…" menu), and commands
 running in a terminal (pick one from "Running command…") — and notifies
 you when they become actionable (e.g. a build finishes or all checks pass).
 
+GitHub-hosted cloud sessions are also supported: paste the session ID into the
+Add dialog. Watcher reads their SDK events through GitHub's Mission Control API
+using `gh`, selecting the GitHub account associated with the cloud host in
+Copilot Desktop. That account must also be signed in through `gh auth login`;
+Watcher does not switch your active CLI account or read Desktop's stored tokens.
+Opening the session in Desktop does not move its logs to this machine.
+The session picker still lists local sessions only. SSH/other remote hosts are
+not supported. Cloud reads never resume sessions or send prompts, and API/auth
+failures appear as errors rather than stale completion notifications.
+The Mission Control API, like local event logs, is undocumented and may change.
+
 ## What it does
 
 - Shows a compact window with native macOS title bar (close/minimize/zoom) listing everything you're

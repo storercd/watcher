@@ -104,7 +104,9 @@ def _token_for(account: str, timeout: float) -> Optional[str]:
     return token if proc.returncode == 0 and token else None
 
 
-def run_gh(*args: str, timeout: float) -> "subprocess.CompletedProcess[str]":
+def run_gh(
+    *args: str, timeout: float, account: Optional[str] = None, hostname: str = "github.com"
+) -> "subprocess.CompletedProcess[str]":
     """
     Run ``gh`` and, if the active account can't see the target, try the others.
 
@@ -113,11 +115,29 @@ def run_gh(*args: str, timeout: float) -> "subprocess.CompletedProcess[str]":
     (e.g. a personal and an org account), the active one is often the wrong
     one, so retry with each remaining account's token.
 
+    An explicit ``account`` uses only that identity on ``hostname``, without
+    changing the CLI's active account or falling back to another identity.
+
     Returns:
         The first successful result, otherwise the original failed result.
         ``FileNotFoundError`` and ``subprocess.TimeoutExpired`` from the
         initial call propagate to the caller.
     """
+    if account is not None:
+        auth = subprocess.run(
+            gh_command("auth", "token", "--hostname", hostname, "--user", account),
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+        if auth.returncode or not auth.stdout.strip():
+            return subprocess.CompletedProcess(
+                gh_command(*args), 1, "",
+                f"Sign in to GitHub account {account} with gh auth login --hostname {hostname}",
+            )
+        env = {**os.environ, "GH_TOKEN": auth.stdout.strip()}
+        env.pop("GITHUB_TOKEN", None)
+        return subprocess.run(
+            gh_command(*args), capture_output=True, text=True, timeout=timeout, check=False, env=env
+        )
     proc = subprocess.run(
         gh_command(*args), capture_output=True, text=True, timeout=timeout, check=False
     )
