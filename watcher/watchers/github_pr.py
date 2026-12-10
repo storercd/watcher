@@ -698,6 +698,21 @@ def _status_from_checks(rollup: List[Dict[str, Any]]) -> Tuple[Status, str]:
     return Status.SUCCESS, f"All {total} checks passed"
 
 
+def _approval_detail(awaiting_approval: int, missing: List[str]) -> str:
+    """
+    Describe approval and any required checks that have not reported.
+
+    Returns:
+        The approval message and any missing check names.
+    """
+    detail = f"{awaiting_approval} workflow run(s) awaiting approval"
+    if missing:
+        noun = "check has" if len(missing) == 1 else "checks have"
+        names = ", ".join(f"`{name}`" for name in missing)
+        detail += f"; {len(missing)} required {noun} not reported: {names}"
+    return detail
+
+
 def _state_key(head_sha: Optional[str], status: Status) -> Optional[str]:
     """
     Key the notification state by commit, with a suffix for user-action statuses.
@@ -846,17 +861,18 @@ class GitHubPRWatcher(Watcher):
         status, detail = _status_from_checks(rollup)
         required = self._required_status_checks(base_ref)
         missing = sorted(set(required) - _reported_check_names(rollup))
+        self._track_missing_checks(head_sha, missing)
+
+        awaiting_approval = _count_runs_awaiting_approval(self.pr_url, head_sha) if head_sha else 0
+        if awaiting_approval:
+            return Status.APPROVAL_REQUIRED, _approval_detail(awaiting_approval, missing)
+
         if missing:
-            fingerprint = "|".join((head_sha or "", *missing))
-            now = time.time()
-            if fingerprint != self._missing_checks_fingerprint:
-                self._missing_checks_fingerprint = fingerprint
-                self._missing_checks_since = now
             missing_since = self._missing_checks_since
             if head_committed_at:
                 committed_at = head_committed_at.timestamp()
                 missing_since = min(missing_since, committed_at) if missing_since else committed_at
-            elapsed = max(0.0, now - missing_since)
+            elapsed = max(0.0, time.time() - missing_since)
             names = ", ".join(f"`{name}`" for name in missing)
             if elapsed >= REQUIRED_CHECK_STALL_AFTER.total_seconds():
                 noun = "check has" if len(missing) == 1 else "checks have"
@@ -869,16 +885,6 @@ class GitHubPRWatcher(Watcher):
                 Status.BUILDING,
                 f"{len(missing)} required {noun} not reported yet: {names}",
             )
-        self._missing_checks_fingerprint = ""
-        self._missing_checks_since = 0.0
-
-        awaiting_approval = _count_runs_awaiting_approval(self.pr_url, head_sha) if head_sha else 0
-
-        if awaiting_approval:
-            # Workflow runs (e.g. from Copilot's push) are blocked until
-            # someone approves them, so the user has to act - even if a
-            # Copilot session is still running.
-            return Status.APPROVAL_REQUIRED, f"{awaiting_approval} workflow run(s) awaiting approval"
         if status == Status.FAILURE and _active_copilot_session(
             _fetch_copilot_events(self.pr_url), _latest_failure_time(rollup)
         ):
@@ -900,6 +906,17 @@ class GitHubPRWatcher(Watcher):
                 f"Copilot review requested but never started; remove and re-request it ({detail})",
             )
         return status, detail
+
+    def _track_missing_checks(self, head_sha: Optional[str], missing: List[str]) -> None:
+        """Track when the current set of missing required checks first appeared."""
+        if not missing:
+            self._missing_checks_fingerprint = ""
+            self._missing_checks_since = 0.0
+            return
+        fingerprint = "|".join((head_sha or "", *missing))
+        if fingerprint != self._missing_checks_fingerprint:
+            self._missing_checks_fingerprint = fingerprint
+            self._missing_checks_since = time.time()
 
     def _required_status_checks(self, base_ref: str) -> List[str]:
         """

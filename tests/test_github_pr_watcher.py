@@ -472,6 +472,49 @@ class TestTransientLookupFailure:
 class TestApprovalRequired:
     """Tests for the approval-required (yellow) state."""
 
+    @pytest.mark.parametrize("old_commit", [False, True])
+    @patch("watcher.watchers.github_pr._fetch_required_status_checks", return_value=["build / test"])
+    @patch("watcher.watchers.github_pr._count_runs_awaiting_approval", return_value=1)
+    @patch("watcher.watchers.github_pr._run_gh_pr_view")
+    def test_approval_takes_precedence_over_missing_check(self, mock_run, _count, _required, old_commit):
+        """A missing check must not hide an approval, even during its grace period."""
+        data = _pr_data("aaa", [])
+        if old_commit:
+            committed = datetime.now(timezone.utc) - REQUIRED_CHECK_STALL_AFTER
+            data["commits"] = [{"committedDate": committed.isoformat()}]
+        mock_run.return_value = data
+        watcher = GitHubPRWatcher(pr_url=PR_URL)
+
+        result = watcher.check()
+
+        assert result.status == Status.APPROVAL_REQUIRED
+        assert result.newly_actionable and result.unacknowledged
+        assert "awaiting approval" in result.detail
+        assert "`build / test`" in result.detail
+        watcher.acknowledge()
+        assert not watcher.check().newly_actionable
+
+    @patch("watcher.watchers.github_pr._fetch_required_status_checks", return_value=["build / test"])
+    @patch("watcher.watchers.github_pr._count_runs_awaiting_approval")
+    @patch("watcher.watchers.github_pr._run_gh_pr_view")
+    def test_missing_check_still_stalls_after_approval(self, mock_run, mock_count, _required):
+        """After approval clears, an independently missing check remains actionable."""
+        data = _pr_data("aaa", [])
+        data["commits"] = [
+            {"committedDate": (datetime.now(timezone.utc) - REQUIRED_CHECK_STALL_AFTER).isoformat()}
+        ]
+        mock_run.return_value = data
+        mock_count.return_value = 1
+        watcher = GitHubPRWatcher(pr_url=PR_URL)
+        watcher.check()
+        watcher.acknowledge()
+
+        mock_count.return_value = 0
+        result = watcher.check()
+        assert result.status == Status.NEEDS_INPUT
+        assert result.newly_actionable
+        assert "not reported" in result.detail
+
     @patch("watcher.watchers.github_pr._count_runs_awaiting_approval", return_value=2)
     @patch("watcher.watchers.github_pr._run_gh_pr_view")
     def test_awaiting_approval_notifies(self, mock_run, _count):

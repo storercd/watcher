@@ -211,7 +211,8 @@ is reported as `building` ("Copilot is working on a fix") instead.
 If workflow runs for the PR's head commit are blocked waiting for approval
 (`action_required`, typical right after Copilot pushes), the PR is reported
 as `approval_required` (yellow) and notifies you, since you need to open the PR
-and approve the run, even if a Copilot session is still active.
+and approve the run, even if a required check has not reported or a Copilot
+session is still active. Any missing required checks are also listed.
 
 If checks passed but a Copilot review was requested more than 10 minutes ago
 and never started (GitHub occasionally drops automatic requests), the PR is
