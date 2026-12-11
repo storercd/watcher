@@ -35,7 +35,7 @@ struct WatcherForm: View {
         Form {
             TextField(
                 "URL", text: $url,
-                prompt: Text(longTerm ? "GitHub PR or issue URL" : "Jenkins job, GitHub PR or Actions run URL"))
+                prompt: Text(longTerm ? "GitHub PR or issue URL" : "Jenkins or GitHub URL, or Copilot session ID"))
             if !longTerm {
                 HStack {
                     Menu("Running app…") {

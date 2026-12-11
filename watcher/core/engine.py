@@ -35,6 +35,7 @@ from watcher.watchers.app_progress import AppProgressWatcher  # noqa: F401
 from watcher.watchers.aws_step_function import AwsStepFunctionWatcher  # noqa: F401
 from watcher.watchers.copilot_session import CopilotSessionWatcher  # noqa: F401
 from watcher.watchers.github_actions_run import GitHubActionsRunWatcher  # noqa: F401
+from watcher.watchers.github_copilot_task import GitHubCopilotTaskWatcher  # noqa: F401
 from watcher.watchers.github_item import GitHubItemWatcher, triggers_for_url
 from watcher.watchers.github_pr import GitHubPRWatcher  # noqa: F401
 from watcher.watchers.jenkins import JenkinsWatcher  # noqa: F401
@@ -60,7 +61,7 @@ UNRECOGNIZED_URL_MESSAGE = (
     "Expected a Jenkins job URL (contains /job/), a GitHub PR URL "
     "(github.com/owner/repo/pull/123), or a GitHub Actions run URL "
     "(github.com/owner/repo/actions/runs/123456), or an AWS Step Functions "
-    "execution URL/ARN, or a GitHub Copilot app session ID."
+    "execution URL/ARN, a GitHub Copilot task URL, or a GitHub Copilot app session ID."
 )
 
 STATUS_LABELS = {
