@@ -150,7 +150,9 @@ From the window:
 
 The window is unauthenticated/anonymous-access only for Jenkins right now —
 no credentials are sent, so the job must allow anonymous read access to its
-`api/json` endpoint.
+`api/json` endpoint. HTTP Jenkins URLs are upgraded to HTTPS. TLS certificates
+are verified normally; untrusted or invalid certificates are reported as
+polling errors rather than bypassed.
 
 ### Copilot Agent Merge nudge
 
