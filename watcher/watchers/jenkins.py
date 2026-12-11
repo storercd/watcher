@@ -18,6 +18,7 @@ import urllib.request
 from typing import Any, Dict, Optional
 
 from watcher.core.base import CheckResult, Status, Watcher
+from watcher.core.net import ssl_context
 from watcher.core.registry import register
 
 REQUEST_TIMEOUT_SECONDS = 10
@@ -85,7 +86,7 @@ def _fetch_job_json(job_url: str) -> Dict[str, Any]:
     """
     url = job_url.rstrip("/") + "/api/json"
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS, context=ssl_context()) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
