@@ -30,6 +30,13 @@ not supported. Cloud reads never resume sessions or send prompts, and API/auth
 failures appear as errors rather than stale completion notifications.
 The Mission Control API, like local event logs, is undocumented and may change.
 
+GitHub Copilot coding agent tasks can also be watched directly by pasting a
+`https://github.com/owner/repo/tasks/<task-id>` URL into Add, including the
+optional `session_id` query parameter to watch that specific session. This
+does not require Copilot Desktop. Watcher uses `gh` authentication and reports
+task completion, not whether the generated fix is correct. The task status API
+is undocumented and may change.
+
 ## What it does
 
 - Shows a compact window with native macOS title bar (close/minimize/zoom) listing everything you're
