@@ -80,24 +80,24 @@ class TestNormalizeJobUrl:
     """Tests for ``_normalize_job_url``'s build-number stripping."""
 
     def test_strips_trailing_build_number(self):
-        """A trailing build number is stripped from the job URL."""
+        """A trailing build number is stripped and HTTP is upgraded to HTTPS."""
         assert (
             _normalize_job_url("http://jenkins.example.com/job/my-job/645")
-            == "http://jenkins.example.com/job/my-job"
+            == "https://jenkins.example.com/job/my-job"
         )
 
     def test_strips_trailing_build_number_with_trailing_slash(self):
-        """A trailing build number is stripped even with a trailing slash."""
+        """A trailing build number is stripped and HTTP is upgraded with a trailing slash."""
         assert (
             _normalize_job_url("http://jenkins.example.com/job/my-job/645/")
-            == "http://jenkins.example.com/job/my-job"
+            == "https://jenkins.example.com/job/my-job"
         )
 
     def test_leaves_job_level_url_unchanged(self):
-        """A URL that already points at the job itself is left unchanged."""
+        """An HTTPS URL that points at the job itself is left unchanged."""
         assert (
-            _normalize_job_url("http://jenkins.example.com/job/my-job")
-            == "http://jenkins.example.com/job/my-job"
+            _normalize_job_url("https://jenkins.example.com/job/my-job")
+            == "https://jenkins.example.com/job/my-job"
         )
 
     def test_does_not_strip_numeric_job_name_segment(self):
@@ -107,11 +107,11 @@ class TestNormalizeJobUrl:
         # this mirrors Jenkins' own ambiguity here and is an accepted edge case.
         assert (
             _normalize_job_url("http://jenkins.example.com/job/2024")
-            == "http://jenkins.example.com/job/2024"
+            == "https://jenkins.example.com/job/2024"
         )
 
     def test_extracts_build_number_from_build_url(self):
-        """A build URL exposes its trailing number without treating job names as builds."""
+        """A build URL exposes its trailing number after HTTP is upgraded to HTTPS."""
         assert (
             _build_number_from_job_url("http://jenkins.example.com/job/MAPS/job/Deploy/17/")
             == 17
@@ -322,6 +322,14 @@ class TestJenkinsWatcherCheck:
 
 def test_normalize_strips_console_and_other_subpages():
     """Any sub-page under a job normalizes to the job URL."""
-    base = "http://j.example/job/MAPS/job/MapFlow/job/map_update"
+    base = "https://j.example/job/MAPS/job/MapFlow/job/map_update"
     for suffix in ("/357/console", "/357/parameters/", "/lastBuild/consoleText", "/configure", "/357/console?x=1"):
         assert _normalize_job_url(base + suffix) == base
+
+
+def test_http_job_url_is_upgraded_when_watcher_is_created():
+    """A watcher stores the HTTPS URL even when given an HTTP build URL."""
+    watcher = JenkinsWatcher(job_url="http://jenkins.example.com/job/my-job/645")
+
+    assert watcher.job_url == "https://jenkins.example.com/job/my-job"
+    assert watcher.label == "my-job #645"

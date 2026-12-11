@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional
 
@@ -40,9 +41,22 @@ def _normalize_job_url(job_url: str) -> str:
     Returns:
         The job-level URL.
     """
-    stripped = job_url.strip().rstrip("/")
+    stripped = _upgrade_to_https(job_url.strip().rstrip("/"))
     match = _JOB_URL_RE.match(stripped)
     return match.group(1) if match else stripped
+
+
+def _upgrade_to_https(url: str) -> str:
+    """
+    Upgrade an HTTP URL to HTTPS without changing its remaining components.
+
+    Returns:
+        The URL with its scheme upgraded when it was HTTP.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "http":
+        return url
+    return urllib.parse.urlunsplit(parsed._replace(scheme="https"))
 
 
 def _build_number_from_job_url(job_url: str) -> Optional[int]:
@@ -52,7 +66,7 @@ def _build_number_from_job_url(job_url: str) -> Optional[int]:
     Returns:
         The build number, or ``None`` for a job-level URL.
     """
-    stripped = job_url.strip().rstrip("/")
+    stripped = _upgrade_to_https(job_url.strip().rstrip("/"))
     job_url_normalized = _normalize_job_url(stripped)
     if not stripped.startswith(job_url_normalized + "/"):
         return None
