@@ -135,6 +135,8 @@ From the window:
     label. Also uses your existing `gh` CLI login — see below.
 - Right-click a row to open it in the browser, edit it, or remove it;
   clicking it opens it in the browser.
+- Drag a row between other rows to reorder watches within the current tab.
+  The right-click menu also offers **Move to Top** and **Move to Bottom**.
 - When a row turns green/red, click **Got it** to acknowledge the finished
   build and clear the highlight.
 - **Settings** (⌘,) has text size, keep-window-on-top, polling and ntfy options.
