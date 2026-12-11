@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WatcherKit
 
 enum WatchTab: String, CaseIterable, Identifiable {
@@ -13,6 +14,9 @@ struct ContentView: View {
     @State private var adding = false
     @State private var tab: WatchTab = .immediate
     @State private var mergeTarget: MergeTarget?
+    @State private var draggingWatcherID: String?
+    @State private var dropLocation: WatcherDropLocation?
+    @State private var rowHeights: [String: CGFloat] = [:]
 
     private func items(in tab: WatchTab) -> [WatcherItem] {
         store.visibleWatchers.filter { $0.isLongTerm == (tab == .longTerm) }
@@ -143,6 +147,32 @@ struct ContentView: View {
                     }
                         .contentShape(Rectangle())
                         .onTapGesture { open(item) }
+                        .onDrag {
+                            draggingWatcherID = item.id
+                            dropLocation = nil
+                            let provider = NSItemProvider()
+                            provider.registerDataRepresentation(forTypeIdentifier: UTType.plainText.identifier, visibility: .ownProcess) { completion in
+                                completion(Data(item.id.utf8), nil)
+                                return nil
+                            }
+                            return provider
+                        }
+                        .onDrop(of: [.plainText], delegate: WatcherDropDelegate(
+                            targetID: item.id, shown: shown, rowHeight: rowHeights[item.id] ?? 0,
+                            draggingID: $draggingWatcherID, location: $dropLocation, store: store))
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear
+                                    .onAppear { rowHeights[item.id] = geometry.size.height }
+                                    .onChange(of: geometry.size.height) { rowHeights[item.id] = $0 }
+                            }
+                        }
+                        .overlay(alignment: dropLocation?.after == true ? .bottom : .top) {
+                            if dropLocation?.targetID == item.id {
+                                Rectangle().fill(Color.accentColor).frame(height: 3)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(highlight(for: item))
                         .contextMenu {
@@ -169,9 +199,59 @@ struct ContentView: View {
                             Button("Remove", role: .destructive) { store.remove(item) }
                     }
                 }
-                .onMove { store.move(shown, from: $0, to: $1) }
             }
         }
+    }
+}
+
+private struct WatcherDropLocation: Equatable {
+    let targetID: String
+    let after: Bool
+}
+
+private struct WatcherDropDelegate: DropDelegate {
+    let targetID: String
+    let shown: [WatcherItem]
+    let rowHeight: CGFloat
+    @Binding var draggingID: String?
+    @Binding var location: WatcherDropLocation?
+    let store: WatcherStore
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard let draggingID else { return false }
+        return shown.contains { $0.id == draggingID }
+    }
+
+    func dropEntered(info: DropInfo) {
+        updateLocation(info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        updateLocation(info)
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if location?.targetID == targetID { location = nil }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            draggingID = nil
+            location = nil
+        }
+        guard let draggingID,
+              let source = shown.firstIndex(where: { $0.id == draggingID }),
+              let target = shown.firstIndex(where: { $0.id == targetID }) else { return false }
+        let destination = target + (info.location.y >= rowHeight / 2 ? 1 : 0)
+        if destination != source && destination != source + 1 {
+            store.move(shown, from: IndexSet(integer: source), to: destination)
+        }
+        return true
+    }
+
+    private func updateLocation(_ info: DropInfo) {
+        location = WatcherDropLocation(targetID: targetID, after: info.location.y >= rowHeight / 2)
     }
 }
 
