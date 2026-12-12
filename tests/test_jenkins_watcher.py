@@ -7,12 +7,13 @@ run offline and fast.
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from watcher.core.base import Status
 from watcher.watchers.jenkins import (
     JenkinsWatcher,
     _build_number_from_job_url,
+    _fetch_job_json,
     _normalize_job_url,
     _status_from_job_json,
 )
@@ -25,6 +26,22 @@ def _job_json(color: str, build_number: int = None) -> dict:
     else:
         data["lastBuild"] = None
     return data
+
+
+def test_fetch_job_json_uses_verified_context():
+    """Jenkins requests use the bundled CA context, including in packaged builds."""
+    context = object()
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"color": "blue"}'
+    with patch("watcher.watchers.jenkins.ssl_context", return_value=context), patch(
+        "watcher.watchers.jenkins.urllib.request.urlopen", return_value=response
+    ) as urlopen:
+        assert _fetch_job_json("https://jenkins.example.com/job/test") == {"color": "blue"}
+
+    request = urlopen.call_args.args[0]
+    assert request.full_url == "https://jenkins.example.com/job/test/api/json"
+    assert request.get_header("Accept") == "application/json"
+    assert urlopen.call_args.kwargs == {"timeout": 10, "context": context}
 
 
 class TestStatusFromJobJson:
