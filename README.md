@@ -2,7 +2,8 @@
 
 Watcher is a small desktop window that watches
 things — Jenkins jobs, GitHub pull request status checks, GitHub
-Actions workflow runs, and AWS Step Functions executions (paste the console URL; requires the `aws` CLI), and local GitHub
+Actions workflow runs, AWS Step Functions executions, AWS Systems Manager Run Commands
+(paste the console URL; AWS watchers require the `aws` CLI), and local GitHub
 Copilot app sessions (pick an open one from the Add dialog's "Copilot session…" menu — newest activity first, five at a time, with a status badge and a "More…" item — or paste the session ID; alerts when the session is done or
 needs your input by reading `~/.copilot/session-state/<id>/events.jsonl`, an
 undocumented format that may change; generated session labels refresh when the
@@ -64,6 +65,11 @@ is undocumented and may change.
   unchanged for five minutes.
 - Saves everything you add to `~/.watcher/config.json` so your watchers
   survive an app restart.
+
+For Systems Manager Run Command URLs, Watcher tries configured AWS CLI profiles
+and needs permission to list the command and its invocations. It summarizes
+running and pending targets, and reports failure if any target fails, times out,
+is cancelled, or cannot be reached, even if AWS reports overall success.
 
 ## Installing a pre-built release (recommended)
 
@@ -285,6 +291,7 @@ watcher/
     github_actions_run.py # GitHubActionsRunWatcher plugin (polls `gh run view`)
     process.py      # ProcessWatcher plugin (polls `ps` until a terminal command exits)
     aws_step_function.py # AwsStepFunctionWatcher plugin (polls `aws stepfunctions describe-execution`, tries every AWS profile)
+    aws_run_command.py # AwsRunCommandWatcher plugin (polls SSM command and target invocations)
   notifiers/
     base.py         # abstract Notifier interface
     macos.py        # MacOSNotifier (osascript "display notification")
