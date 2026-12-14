@@ -32,6 +32,7 @@ from watcher.notifiers.router import AT_DESK, MODES, NotificationRouter
 
 # Importing these registers the plugins with the registry.
 from watcher.watchers.app_progress import AppProgressWatcher  # noqa: F401
+from watcher.watchers.aws_run_command import AwsRunCommandWatcher  # noqa: F401
 from watcher.watchers.aws_step_function import AwsStepFunctionWatcher  # noqa: F401
 from watcher.watchers.copilot_session import CopilotSessionWatcher  # noqa: F401
 from watcher.watchers.github_actions_run import GitHubActionsRunWatcher  # noqa: F401
@@ -61,7 +62,8 @@ UNRECOGNIZED_URL_MESSAGE = (
     "Expected a Jenkins job URL (contains /job/), a GitHub PR URL "
     "(github.com/owner/repo/pull/123), or a GitHub Actions run URL "
     "(github.com/owner/repo/actions/runs/123456), or an AWS Step Functions "
-    "execution URL/ARN, a GitHub Copilot task URL, or a GitHub Copilot app session ID."
+    "execution URL/ARN, an AWS Systems Manager Run Command URL, a GitHub Copilot task URL, "
+    "or a GitHub Copilot app session ID."
 )
 
 STATUS_LABELS = {

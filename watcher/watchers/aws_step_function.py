@@ -11,18 +11,14 @@ Requires the AWS CLI (``aws``) with valid credentials (e.g. ``aws sso login``).
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
-from watcher.core.aws_cli import aws_command, list_profiles
+from watcher.core.aws_cli import list_profiles
+from watcher.core.aws_cli import run_aws as _run_aws
 from watcher.core.base import CheckResult, Status, Watcher
 from watcher.core.registry import register
-
-REQUEST_TIMEOUT_SECONDS = 20
 
 _ARN_RE = re.compile(
     r"arn:aws[a-z-]*:states:(?P<region>[a-z0-9-]+):(?P<account>\d{12}):"
@@ -46,40 +42,6 @@ def _parse_execution_arn(text: str) -> Tuple[str, str, str, str]:
     if not match:
         raise ValueError(f"Not a recognized Step Functions execution URL or ARN: {text!r}")
     return match.group(0), match.group("region"), match.group("machine"), match.group("name")
-
-
-def _run_aws(args: List[str], profile: Optional[str], region: str) -> Any:
-    """
-    Run an aws CLI command and parse its JSON output.
-
-    Returns:
-        The parsed JSON response.
-
-    Raises:
-        RuntimeError: On a missing CLI, timeout, non-zero exit, or bad output.
-    """
-    argv = aws_command(*args, "--region", region, "--output", "json", "--no-cli-pager")
-    if profile:
-        argv += ["--profile", profile]
-    try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            check=False,
-            env={**os.environ, "AWS_PAGER": ""},
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError("aws CLI not found. Install it from https://aws.amazon.com/cli/") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"aws timed out after {REQUEST_TIMEOUT_SECONDS}s") from exc
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or f"aws exited with code {proc.returncode}")
-    try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Could not parse aws output: {exc}") from exc
 
 
 def _describe(arn: str, region: str, profile: Optional[str]) -> Dict[str, Any]:

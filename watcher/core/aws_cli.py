@@ -7,11 +7,15 @@ Like ``gh_cli``, this exists because a GUI-launched ``.app`` gets a bare
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
+
+REQUEST_TIMEOUT_SECONDS = 20
 
 _FALLBACK_DIRS = (
     "/opt/homebrew/bin",
@@ -47,6 +51,36 @@ def aws_command(*args: str) -> list:
         ``[resolved_path_or_"aws", *args]``.
     """
     return [find_aws() or "aws", *args]
+
+
+def run_aws(args: List[str], profile: Optional[str], region: str) -> Any:
+    """
+    Run an AWS CLI command and parse its JSON output.
+
+    Returns:
+        The parsed JSON response.
+
+    Raises:
+        RuntimeError: If the CLI fails or its output is not valid JSON.
+    """
+    argv = aws_command(*args, "--region", region, "--output", "json", "--no-cli-pager")
+    if profile:
+        argv += ["--profile", profile]
+    try:
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, timeout=REQUEST_TIMEOUT_SECONDS,
+            check=False, env={**os.environ, "AWS_PAGER": ""},
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("aws CLI not found. Install it from https://aws.amazon.com/cli/") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"aws timed out after {REQUEST_TIMEOUT_SECONDS}s") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"aws exited with code {proc.returncode}")
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not parse aws output: {exc}") from exc
 
 
 def list_profiles(timeout: int = 10) -> List[str]:
